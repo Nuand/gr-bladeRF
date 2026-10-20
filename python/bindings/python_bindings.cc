@@ -8,6 +8,11 @@
  */
 
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
+#include <pybind11/stl_bind.h>
+#include <bladeRF/ranges.h>
+
+PYBIND11_MAKE_OPAQUE(std::vector<gr::bladeRF::range_t>);
 
 #define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
 #include <numpy/arrayobject.h>
@@ -44,6 +49,36 @@ PYBIND11_MODULE(bladeRF_python, m)
 
     // Allow access to base block methods
     py::module::import("gnuradio.gr");
+
+    using gr::bladeRF::range_t;
+    using gr::bladeRF::meta_range_t;
+
+    py::class_<range_t>(m, "range_t")
+        .def(py::init<double>(), py::arg("value") = 0)
+        .def(py::init<double, double, double>(),
+             py::arg("start"), py::arg("stop"), py::arg("step") = 0)
+        .def("start", &range_t::start)
+        .def("stop", &range_t::stop)
+        .def("step", &range_t::step)
+        .def("to_pp_string", &range_t::to_pp_string)
+        .def("__str__", &range_t::to_pp_string);
+
+    py::bind_vector<std::vector<range_t>>(m, "_range_vector");
+    py::class_<meta_range_t, std::vector<range_t>>(m, "meta_range_t")
+        .def(py::init<>())
+        .def(py::init<double, double, double>(),
+             py::arg("start"), py::arg("stop"), py::arg("step") = 0)
+        .def("start", &meta_range_t::start)
+        .def("stop", &meta_range_t::stop)
+        .def("step", &meta_range_t::step)
+        .def("clip", &meta_range_t::clip,
+             py::arg("value"), py::arg("clip_step") = false)
+        .def("values", &meta_range_t::values)
+        .def("to_pp_string", &meta_range_t::to_pp_string)
+        .def("__str__", &meta_range_t::to_pp_string);
+
+    m.attr("freq_range_t") = m.attr("meta_range_t");
+    m.attr("gain_range_t") = m.attr("meta_range_t");
 
     /**************************************/
     // The following comment block is used for

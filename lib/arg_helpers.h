@@ -18,8 +18,8 @@
  * Boston, MA 02110-1301, USA.
  */
 
-#ifndef OSMOSDR_ARG_HELPERS_H
-#define OSMOSDR_ARG_HELPERS_H
+#ifndef BLADERF_ARG_HELPERS_H
+#define BLADERF_ARG_HELPERS_H
 
 #include <iostream>
 #include <vector>
@@ -142,4 +142,4 @@ inline gr::io_signature::sptr args_to_io_signature( const std::string &args )
   return gr::io_signature::make(dev_nchan, dev_nchan, sizeof(gr_complex));
 }
 
-#endif // OSMOSDR_ARG_HELPERS_H
+#endif // BLADERF_ARG_HELPERS_H

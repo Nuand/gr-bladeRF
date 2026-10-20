@@ -40,7 +40,6 @@
 
 #include "arg_helpers.h"
 #include "bladerf_sink_c.h"
-#include "osmosdr/sink.h"
 
 using namespace boost::assign;
 
@@ -445,7 +444,7 @@ int bladerf_sink_c::transmit_with_tags(void const *samples,
   return status;
 }
 
-osmosdr::meta_range_t bladerf_sink_c::get_sample_rates()
+gr::bladeRF::meta_range_t bladerf_sink_c::get_sample_rates()
 {
   return sample_rates(chan2channel(BLADERF_TX, 0));
 }
@@ -460,7 +459,7 @@ double bladerf_sink_c::get_sample_rate()
   return bladerf_common::get_sample_rate(chan2channel(BLADERF_TX, 0));
 }
 
-osmosdr::freq_range_t bladerf_sink_c::get_freq_range(size_t chan)
+gr::bladeRF::freq_range_t bladerf_sink_c::get_freq_range(size_t chan)
 {
   return bladerf_common::freq_range(chan2channel(BLADERF_TX, chan));
 }
@@ -493,12 +492,12 @@ std::vector<std::string> bladerf_sink_c::get_gain_names(size_t chan)
   return bladerf_common::get_gain_names(chan2channel(BLADERF_TX, chan));
 }
 
-osmosdr::gain_range_t bladerf_sink_c::get_gain_range(size_t chan)
+gr::bladeRF::gain_range_t bladerf_sink_c::get_gain_range(size_t chan)
 {
   return bladerf_common::get_gain_range(chan2channel(BLADERF_TX, chan));
 }
 
-osmosdr::gain_range_t bladerf_sink_c::get_gain_range(const std::string &name,
+gr::bladeRF::gain_range_t bladerf_sink_c::get_gain_range(const std::string &name,
                                                      size_t chan)
 {
   return bladerf_common::get_gain_range(name, chan2channel(BLADERF_TX, chan));
@@ -588,7 +587,7 @@ void bladerf_sink_c::set_iq_balance(const std::complex < double > &balance,
   }
 }
 
-osmosdr::freq_range_t bladerf_sink_c::get_bandwidth_range(size_t chan)
+gr::bladeRF::freq_range_t bladerf_sink_c::get_bandwidth_range(size_t chan)
 {
   return filter_bandwidths(chan2channel(BLADERF_TX, chan));
 }

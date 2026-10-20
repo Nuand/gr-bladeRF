@@ -210,21 +210,21 @@ protected:
   bladerf_channel chan2channel(bladerf_direction direction, size_t chan = 0);
 
   /* Get range of supported sampling rates for channel ch */
-  osmosdr::meta_range_t sample_rates(bladerf_channel ch);
+  gr::bladeRF::meta_range_t sample_rates(bladerf_channel ch);
   /* Set sampling rate on channel ch to rate */
   double set_sample_rate(double rate, bladerf_channel ch);
   /* Get the current sampling rate on channel ch */
   double get_sample_rate(bladerf_channel ch);
 
   /* Get range of supported RF frequencies for channel ch */
-  osmosdr::freq_range_t freq_range(bladerf_channel ch);
+  gr::bladeRF::freq_range_t freq_range(bladerf_channel ch);
   /* Set center RF frequency of channel ch to freq */
   double set_center_freq(double freq, bladerf_channel ch);
   /* Get the center RF frequency of channel ch */
   double get_center_freq(bladerf_channel ch);
 
   /* Get range of supported bandwidths for channel ch */
-  osmosdr::freq_range_t filter_bandwidths(bladerf_channel ch);
+  gr::bladeRF::freq_range_t filter_bandwidths(bladerf_channel ch);
   /* Set the bandwidth on channel ch to bandwidth */
   double set_bandwidth(double bandwidth, bladerf_channel ch);
   /* Get the current bandwidth of channel ch */
@@ -233,9 +233,9 @@ protected:
   /* Get the names of gain stages on channel ch */
   std::vector<std::string> get_gain_names(bladerf_channel ch);
   /* Get range of supported overall gain values on channel ch */
-  osmosdr::gain_range_t get_gain_range(bladerf_channel ch);
+  gr::bladeRF::gain_range_t get_gain_range(bladerf_channel ch);
   /* Get range of supported gain values for gain stage 'name' on channel ch */
-  osmosdr::gain_range_t get_gain_range(std::string const &name,
+  gr::bladeRF::gain_range_t get_gain_range(std::string const &name,
                                        bladerf_channel ch);
 
   /* Enable or disable the automatic gain control on channel ch */

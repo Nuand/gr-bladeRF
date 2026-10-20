@@ -56,9 +56,9 @@ namespace gr {
         return device_ ? device_->get_num_channels() : 0;
     }
 
-    osmosdr::meta_range_t sink_impl::get_sample_rates()
+    gr::bladeRF::meta_range_t sink_impl::get_sample_rates()
     {
-        return device_ ? device_->get_sample_rates() : osmosdr::meta_range_t{};
+        return device_ ? device_->get_sample_rates() : gr::bladeRF::meta_range_t{};
     }
 
     double sink_impl::set_sample_rate(double rate)
@@ -75,10 +75,10 @@ namespace gr {
         return device_ ? device_->get_sample_rate() : 0;
     }
 
-    osmosdr::freq_range_t sink_impl::get_freq_range(size_t chan)
+    gr::bladeRF::freq_range_t sink_impl::get_freq_range(size_t chan)
     {
         return chan < get_num_channels() ?
-                    device_->get_freq_range(chan) : osmosdr::freq_range_t{};
+                    device_->get_freq_range(chan) : gr::bladeRF::freq_range_t{};
     }
 
     double sink_impl::set_center_freq(double freq, size_t chan)
@@ -120,17 +120,17 @@ namespace gr {
                     device_->get_gain_names( chan ) : std::vector<std::string>{};
     }
 
-    osmosdr::gain_range_t sink_impl::get_gain_range(size_t chan)
+    gr::bladeRF::gain_range_t sink_impl::get_gain_range(size_t chan)
     {
         return chan < get_num_channels() ? device_->get_gain_range( chan )
-                                         : osmosdr::gain_range_t{};
+                                         : gr::bladeRF::gain_range_t{};
     }
 
-    osmosdr::gain_range_t sink_impl::get_gain_range(const std::string &name,
+    gr::bladeRF::gain_range_t sink_impl::get_gain_range(const std::string &name,
                                                     size_t chan)
     {
         return chan < get_num_channels() ?
-                    device_->get_gain_range( name, chan ) : osmosdr::gain_range_t{};
+                    device_->get_gain_range( name, chan ) : gr::bladeRF::gain_range_t{};
     }
 
     bool sink_impl::set_gain_mode(bool automatic, size_t chan)
@@ -241,10 +241,10 @@ namespace gr {
                     device_->get_bandwidth( chan ) : 0;
     }
 
-    osmosdr::freq_range_t sink_impl::get_bandwidth_range(size_t chan)
+    gr::bladeRF::freq_range_t sink_impl::get_bandwidth_range(size_t chan)
     {
         return chan < get_num_channels() ? device_->get_bandwidth_range(chan)
-                                         : osmosdr::freq_range_t{};
+                                         : gr::bladeRF::freq_range_t{};
     }
 
     void sink_impl::set_clock_source(const std::string &source,

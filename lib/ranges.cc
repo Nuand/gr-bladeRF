@@ -15,13 +15,13 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //
 
-#include <osmosdr/ranges.h>
+#include <bladeRF/ranges.h>
 #include <stdexcept>
 #include <boost/math/special_functions/round.hpp>
 #include <algorithm>
 #include <sstream>
 
-using namespace osmosdr;
+using namespace gr::bladeRF;
 
 /***********************************************************************
  * range_t implementation code
@@ -36,7 +36,7 @@ struct range_t::impl{
 };
 
 range_t::range_t(double value):
-    _impl(OSMOSDR_PIMPL_MAKE(impl, (value, value, 0)))
+    _impl(BLADERF_PIMPL_MAKE(impl, (value, value, 0)))
 {
     /* NOP */
 }
@@ -44,7 +44,7 @@ range_t::range_t(double value):
 range_t::range_t(
     double start, double stop, double step
 ):
-    _impl(OSMOSDR_PIMPL_MAKE(impl, (start, stop, step)))
+    _impl(BLADERF_PIMPL_MAKE(impl, (start, stop, step)))
 {
     if (stop < start){
         throw std::runtime_error("cannot make range where stop < start");

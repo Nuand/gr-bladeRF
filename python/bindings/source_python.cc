@@ -14,7 +14,7 @@
 /* BINDTOOL_GEN_AUTOMATIC(0)                                                       */
 /* BINDTOOL_USE_PYGCCXML(0)                                                        */
 /* BINDTOOL_HEADER_FILE(source.h)                                        */
-/* BINDTOOL_HEADER_FILE_HASH(c4dc092bc6b7b67799ed07ebd52c561c)                     */
+/* BINDTOOL_HEADER_FILE_HASH(6207ff043c4078207aa3b1604d83dfe9)                     */
 /***********************************************************************************/
 
 #include <pybind11/complex.h>
@@ -115,14 +115,14 @@ void bind_source(py::module& m)
 
 
         
-        .def("get_gain_range",(osmosdr::gain_range_t (source::*)(size_t))&source::get_gain_range,       
+        .def("get_gain_range",(gr::bladeRF::gain_range_t (source::*)(size_t))&source::get_gain_range,
             py::arg("chan") = 0,
             D(source,get_gain_range,0)
         )
 
 
         
-        .def("get_gain_range",(osmosdr::gain_range_t (source::*)(std::string const &, size_t))&source::get_gain_range,       
+        .def("get_gain_range",(gr::bladeRF::gain_range_t (source::*)(std::string const &, size_t))&source::get_gain_range,
             py::arg("name"),
             py::arg("chan") = 0,
             D(source,get_gain_range,1)

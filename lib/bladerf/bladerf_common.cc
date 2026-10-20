@@ -858,15 +858,15 @@ bladerf_channel bladerf_common::chan2channel(bladerf_direction direction,
   return BLADERF_CHANNEL_INVALID;
 }
 
-osmosdr::meta_range_t bladerf_common::sample_rates(bladerf_channel ch)
+gr::bladeRF::meta_range_t bladerf_common::sample_rates(bladerf_channel ch)
 {
-  osmosdr::meta_range_t sample_rates;
+  gr::bladeRF::meta_range_t sample_rates;
 
 #ifdef BLADERF_COMPATIBILITY
   /* assuming the same for RX & TX */
-  sample_rates += osmosdr::range_t( 160e3, 200e3, 40e3 );
-  sample_rates += osmosdr::range_t( 300e3, 900e3, 100e3 );
-  sample_rates += osmosdr::range_t( 1e6, 40e6, 1e6 );
+  sample_rates += gr::bladeRF::range_t( 160e3, 200e3, 40e3 );
+  sample_rates += gr::bladeRF::range_t( 300e3, 900e3, 100e3 );
+  sample_rates += gr::bladeRF::range_t( 1e6, 40e6, 1e6 );
 #else
 
   int status;
@@ -878,13 +878,13 @@ osmosdr::meta_range_t bladerf_common::sample_rates(bladerf_channel ch)
   }
 
   /* Suggest a variety of sample rates */
-  sample_rates += osmosdr::range_t(brf_sample_rates->min,
+  sample_rates += gr::bladeRF::range_t(brf_sample_rates->min,
                                    brf_sample_rates->max / 4.0,
                                    brf_sample_rates->max / 16.0);
-  sample_rates += osmosdr::range_t(brf_sample_rates->max / 4.0,
+  sample_rates += gr::bladeRF::range_t(brf_sample_rates->max / 4.0,
                                    brf_sample_rates->max / 2.0,
                                    brf_sample_rates->max / 8.0);
-  sample_rates += osmosdr::range_t(brf_sample_rates->max / 2.0,
+  sample_rates += gr::bladeRF::range_t(brf_sample_rates->max / 2.0,
                                    brf_sample_rates->max,
                                    brf_sample_rates->max / 4.0);
 #endif
@@ -923,10 +923,10 @@ double bladerf_common::get_sample_rate(bladerf_channel ch)
   return rate.integer + rate.num / static_cast<double>(rate.den);
 }
 
-osmosdr::freq_range_t bladerf_common::freq_range(bladerf_channel ch)
+gr::bladeRF::freq_range_t bladerf_common::freq_range(bladerf_channel ch)
 {
 #ifdef BLADERF_COMPATIBILITY
-  return osmosdr::freq_range_t( _is_xb_attached(_dev) ? 0 : 280e6,
+  return gr::bladeRF::freq_range_t( _is_xb_attached(_dev) ? 0 : 280e6,
                                 BLADERF_FREQUENCY_MAX );
 #else
 
@@ -938,7 +938,7 @@ osmosdr::freq_range_t bladerf_common::freq_range(bladerf_channel ch)
     BLADERF_THROW_STATUS(status, "bladerf_get_frequency_range failed");
   };
 
-  return osmosdr::freq_range_t(static_cast<double>(range->min),
+  return gr::bladeRF::freq_range_t(static_cast<double>(range->min),
                                static_cast<double>(range->max),
                                static_cast<double>(range->step));
 #endif
@@ -977,9 +977,9 @@ double bladerf_common::get_center_freq(bladerf_channel ch)
   return static_cast<double>(freq);
 }
 
-osmosdr::freq_range_t bladerf_common::filter_bandwidths(bladerf_channel ch)
+gr::bladeRF::freq_range_t bladerf_common::filter_bandwidths(bladerf_channel ch)
 {
-  osmosdr::freq_range_t bandwidths;
+  gr::bladeRF::freq_range_t bandwidths;
 
 #ifdef BLADERF_COMPATIBILITY
   std::vector<double> half_bandwidths; /* in MHz */
@@ -988,7 +988,7 @@ osmosdr::freq_range_t bladerf_common::filter_bandwidths(bladerf_channel ch)
       2.75, 3, 3.5, 4.375, 5, 6, 7, 10, 14;
 
   for (double half_bw : half_bandwidths)
-    bandwidths += osmosdr::range_t( half_bw * 2e6 );
+    bandwidths += gr::bladeRF::range_t( half_bw * 2e6 );
 #else
 
   int status;
@@ -999,7 +999,7 @@ osmosdr::freq_range_t bladerf_common::filter_bandwidths(bladerf_channel ch)
     BLADERF_THROW_STATUS(status, "bladerf_get_bandwidth_range failed");
   }
 
-  bandwidths += osmosdr::range_t(range->min, range->max, range->step);
+  bandwidths += gr::bladeRF::range_t(range->min, range->max, range->step);
 #endif
 
   return bandwidths;
@@ -1069,22 +1069,22 @@ std::vector<std::string> bladerf_common::get_gain_names(bladerf_channel ch)
   return names;
 }
 
-osmosdr::gain_range_t bladerf_common::get_gain_range(bladerf_channel ch)
+gr::bladeRF::gain_range_t bladerf_common::get_gain_range(bladerf_channel ch)
 {
   /* This is an overall system gain range. */
   return get_gain_range(SYSTEM_GAIN_NAME, ch);
 }
 
-osmosdr::gain_range_t bladerf_common::get_gain_range(std::string const &name,
+gr::bladeRF::gain_range_t bladerf_common::get_gain_range(std::string const &name,
                                                      bladerf_channel ch)
 {
 #ifdef BLADERF_COMPATIBILITY
   if( name == "LNA" ) {
-    return osmosdr::gain_range_t( 0, 6, 3 );
+    return gr::bladeRF::gain_range_t( 0, 6, 3 );
   } else if( name == "VGA1" ) {
-    return osmosdr::gain_range_t( 5, 30, 1 );
+    return gr::bladeRF::gain_range_t( 5, 30, 1 );
   } else if( name == "VGA2" ) {
-    return osmosdr::gain_range_t( 0, 30, 3 );
+    return gr::bladeRF::gain_range_t( 0, 30, 3 );
   } else {
     BLADERF_THROW_STATUS(BLADERF_ERR_UNSUPPORTED, boost::str(boost::format(
                          "Failed to get gain range for stage '%s'") % name));
@@ -1105,7 +1105,7 @@ osmosdr::gain_range_t bladerf_common::get_gain_range(std::string const &name,
                          "range for stage '%s'") % name));
   }
 
-  return osmosdr::gain_range_t(range->min, range->max, range->step);
+  return gr::bladeRF::gain_range_t(range->min, range->max, range->step);
 #endif
 }
 

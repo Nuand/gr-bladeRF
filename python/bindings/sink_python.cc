@@ -14,7 +14,7 @@
 /* BINDTOOL_GEN_AUTOMATIC(0)                                                       */
 /* BINDTOOL_USE_PYGCCXML(0)                                                        */
 /* BINDTOOL_HEADER_FILE(sink.h)                                        */
-/* BINDTOOL_HEADER_FILE_HASH(5c531e3e1b40d852b4c20862cd23bee4)                     */
+/* BINDTOOL_HEADER_FILE_HASH(55bc191d48f6ee1ee5c4b10fe98cd4e1)                     */
 /***********************************************************************************/
 
 #include <pybind11/complex.h>
@@ -115,14 +115,14 @@ void bind_sink(py::module& m)
 
 
         
-        .def("get_gain_range",(osmosdr::gain_range_t (sink::*)(size_t))&sink::get_gain_range,       
+        .def("get_gain_range",(gr::bladeRF::gain_range_t (sink::*)(size_t))&sink::get_gain_range,
             py::arg("chan") = 0,
             D(sink,get_gain_range,0)
         )
 
 
         
-        .def("get_gain_range",(osmosdr::gain_range_t (sink::*)(std::string const &, size_t))&sink::get_gain_range,       
+        .def("get_gain_range",(gr::bladeRF::gain_range_t (sink::*)(std::string const &, size_t))&sink::get_gain_range,
             py::arg("name"),
             py::arg("chan") = 0,
             D(sink,get_gain_range,1)

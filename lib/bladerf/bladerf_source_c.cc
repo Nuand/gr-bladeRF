@@ -40,7 +40,7 @@
 
 #include "arg_helpers.h"
 #include "bladerf_source_c.h"
-#include "osmosdr/source.h"
+#include "bladeRF/source.h"
 
 using namespace boost::assign;
 
@@ -311,7 +311,7 @@ int bladerf_source_c::work(int noutput_items,
   return noutput_items/(get_num_channels());
 }
 
-osmosdr::meta_range_t bladerf_source_c::get_sample_rates()
+gr::bladeRF::meta_range_t bladerf_source_c::get_sample_rates()
 {
   return sample_rates(chan2channel(BLADERF_RX, 0));
 }
@@ -326,7 +326,7 @@ double bladerf_source_c::get_sample_rate()
   return bladerf_common::get_sample_rate(chan2channel(BLADERF_RX, 0));
 }
 
-osmosdr::freq_range_t bladerf_source_c::get_freq_range(size_t chan)
+gr::bladeRF::freq_range_t bladerf_source_c::get_freq_range(size_t chan)
 {
   return bladerf_common::freq_range(chan2channel(BLADERF_RX, chan));
 }
@@ -359,12 +359,12 @@ std::vector<std::string> bladerf_source_c::get_gain_names(size_t chan)
   return bladerf_common::get_gain_names(chan2channel(BLADERF_RX, chan));
 }
 
-osmosdr::gain_range_t bladerf_source_c::get_gain_range(size_t chan)
+gr::bladeRF::gain_range_t bladerf_source_c::get_gain_range(size_t chan)
 {
   return bladerf_common::get_gain_range(chan2channel(BLADERF_RX, chan));
 }
 
-osmosdr::gain_range_t bladerf_source_c::get_gain_range(const std::string &name,
+gr::bladeRF::gain_range_t bladerf_source_c::get_gain_range(const std::string &name,
                                                        size_t chan)
 {
   return bladerf_common::get_gain_range(name, chan2channel(BLADERF_RX, chan));
@@ -433,14 +433,14 @@ std::string bladerf_source_c::get_antenna(size_t chan)
 
 void bladerf_source_c::set_dc_offset_mode(int mode, size_t chan)
 {
-  if (osmosdr::source::DCOffsetOff == mode) {
+  if (gr::bladeRF::source::DCOffsetOff == mode) {
     //_src->set_auto_dc_offset( false, chan );
     /* reset to default for off-state */
     set_dc_offset(std::complex<double>(0.0, 0.0), chan);
-  } else if (osmosdr::source::DCOffsetManual == mode) {
+  } else if (gr::bladeRF::source::DCOffsetManual == mode) {
     /* disable auto mode, but keep correcting with last known values */
     //_src->set_auto_dc_offset( false, chan );
-  } else if (osmosdr::source::DCOffsetAutomatic == mode) {
+  } else if (gr::bladeRF::source::DCOffsetAutomatic == mode) {
     //_src->set_auto_dc_offset( true, chan );
     BLADERF_WARNING("Automatic DC correction mode is not implemented.");
   }
@@ -460,14 +460,14 @@ void bladerf_source_c::set_dc_offset(const std::complex<double> &offset,
 
 void bladerf_source_c::set_iq_balance_mode(int mode, size_t chan)
 {
-  if (osmosdr::source::IQBalanceOff == mode) {
+  if (gr::bladeRF::source::IQBalanceOff == mode) {
     //_src->set_auto_iq_balance( false, chan );
     /* reset to default for off-state */
     set_iq_balance(std::complex<double>(0.0, 0.0), chan);
-  } else if (osmosdr::source::IQBalanceManual == mode) {
+  } else if (gr::bladeRF::source::IQBalanceManual == mode) {
     /* disable auto mode, but keep correcting with last known values */
     //_src->set_auto_iq_balance( false, chan );
-  } else if (osmosdr::source::IQBalanceAutomatic == mode) {
+  } else if (gr::bladeRF::source::IQBalanceAutomatic == mode) {
     //_src->set_auto_iq_balance( true, chan );
     BLADERF_WARNING("Automatic IQ correction mode is not implemented.");
   }
@@ -485,7 +485,7 @@ void bladerf_source_c::set_iq_balance(const std::complex<double> &balance,
   }
 }
 
-osmosdr::freq_range_t bladerf_source_c::get_bandwidth_range(size_t chan)
+gr::bladeRF::freq_range_t bladerf_source_c::get_bandwidth_range(size_t chan)
 {
   return filter_bandwidths(chan2channel(BLADERF_RX, chan));
 }

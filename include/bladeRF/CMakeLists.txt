@@ -13,7 +13,6 @@ install(FILES
     api.h
     pimpl.h
     ranges.h
-    time_spec.h
     source.h    
     sink.h DESTINATION include/bladeRF
 )

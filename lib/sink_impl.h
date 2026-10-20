@@ -28,13 +28,13 @@ namespace gr {
 
       size_t get_num_channels( void ) override;
 
-      osmosdr::meta_range_t get_sample_rates( void ) override;
+      gr::bladeRF::meta_range_t get_sample_rates( void ) override;
 
       double set_sample_rate( double rate ) override;
 
       double get_sample_rate( void ) override;
 
-      osmosdr::freq_range_t get_freq_range( size_t chan = 0 ) override;
+      gr::bladeRF::freq_range_t get_freq_range( size_t chan = 0 ) override;
 
       double set_center_freq( double freq, size_t chan = 0 ) override;
 
@@ -46,9 +46,9 @@ namespace gr {
 
       std::vector<std::string> get_gain_names( size_t chan = 0 ) override;
 
-      osmosdr::gain_range_t get_gain_range( size_t chan = 0 ) override;
+      gr::bladeRF::gain_range_t get_gain_range( size_t chan = 0 ) override;
 
-      osmosdr::gain_range_t get_gain_range( const std::string & name,
+      gr::bladeRF::gain_range_t get_gain_range( const std::string & name,
                                                     size_t chan = 0 ) override;
 
       bool set_gain_mode( bool automatic, size_t chan = 0 ) override;
@@ -84,7 +84,7 @@ namespace gr {
 
       double get_bandwidth( size_t chan = 0 ) override;
 
-      osmosdr::freq_range_t get_bandwidth_range( size_t chan = 0 ) override;
+      gr::bladeRF::freq_range_t get_bandwidth_range( size_t chan = 0 ) override;
 
       void set_clock_source(const std::string &source,
                                           const size_t mboard = 0) override;

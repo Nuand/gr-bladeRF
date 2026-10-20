@@ -15,15 +15,15 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //
 
-#ifndef INCLUDED_OSMOSDR_RANGES_H
-#define INCLUDED_OSMOSDR_RANGES_H
+#ifndef INCLUDED_BLADERF_RANGES_H
+#define INCLUDED_BLADERF_RANGES_H
 
-#include <osmosdr/api.h>
-#include <osmosdr/pimpl.h>
+#include <bladeRF/api.h>
+#include <bladeRF/pimpl.h>
 #include <string>
 #include <vector>
 
-namespace osmosdr{
+namespace gr { namespace bladeRF {
 
     //! A wildcard motherboard index
     static const size_t ALL_MBOARDS = size_t(~0);
@@ -35,7 +35,7 @@ namespace osmosdr{
      * A range object describes a set of discrete values of the form:
      * y = start + step*n, where n is an integer between 0 and (stop - start)/step
      */
-    class OSMOSDR_API range_t{
+    class BLADERF_API range_t{
     public:
 
         /*!
@@ -66,13 +66,13 @@ namespace osmosdr{
         //! Convert this range to a printable string
         const std::string to_pp_string(void) const;
 
-    private: OSMOSDR_PIMPL_DECL(impl) _impl;
+    private: BLADERF_PIMPL_DECL(impl) _impl;
     };
 
     /*!
      * A meta-range object holds a list of individual ranges.
      */
-    struct OSMOSDR_API meta_range_t : std::vector<range_t>{
+    struct BLADERF_API meta_range_t : std::vector<range_t>{
 
         //! A default constructor for an empty meta-range
         meta_range_t(void);
@@ -124,6 +124,6 @@ namespace osmosdr{
     typedef meta_range_t gain_range_t;
     typedef meta_range_t freq_range_t;
 
-} //namespace osmosdr
+}} //namespace gr::bladeRF
 
-#endif /* INCLUDED_OSMOSDR_RANGES_H */
+#endif /* INCLUDED_BLADERF_RANGES_H */

@@ -4,7 +4,6 @@
 
 #include <bladeRF/api.h>
 #include "ranges.h"
-#include "time_spec.h"
 #include <gnuradio/hier_block2.h>
 
 namespace gr {
@@ -40,7 +39,7 @@ namespace gr {
        * Get the possible sample rates for the underlying radio hardware.
        * \return a range of rates in Sps
        */
-      virtual osmosdr::meta_range_t get_sample_rates( void ) = 0;
+      virtual gr::bladeRF::meta_range_t get_sample_rates( void ) = 0;
 
       /*!
        * Set the sample rate for the underlying radio hardware.
@@ -61,7 +60,7 @@ namespace gr {
        * \param chan the channel index 0 to N-1
        * \return the frequency range in Hz
        */
-      virtual osmosdr::freq_range_t get_freq_range( size_t chan = 0 ) = 0;
+      virtual gr::bladeRF::freq_range_t get_freq_range( size_t chan = 0 ) = 0;
 
       /*!
        * Tune the underlying radio hardware to the desired center frequency.
@@ -107,7 +106,7 @@ namespace gr {
        * \param chan the channel index 0 to N-1
        * \return the gain range in dB
        */
-      virtual osmosdr::gain_range_t get_gain_range( size_t chan = 0 ) = 0;
+      virtual gr::bladeRF::gain_range_t get_gain_range( size_t chan = 0 ) = 0;
 
       /*!
        * Get the settable gain range for a specific gain stage.
@@ -115,7 +114,7 @@ namespace gr {
        * \param chan the channel index 0 to N-1
        * \return the gain range in dB
        */
-      virtual osmosdr::gain_range_t get_gain_range( const std::string & name,
+      virtual gr::bladeRF::gain_range_t get_gain_range( const std::string & name,
                                                     size_t chan = 0 ) = 0;
 
       /*!
@@ -251,7 +250,7 @@ namespace gr {
        * \param chan the channel index 0 to N-1
        * \return a range of bandwidths in Hz
        */
-      virtual osmosdr::freq_range_t get_bandwidth_range( size_t chan = 0 ) = 0;
+      virtual gr::bladeRF::freq_range_t get_bandwidth_range( size_t chan = 0 ) = 0;
 
       /*!
        * Set the clock source for the device.

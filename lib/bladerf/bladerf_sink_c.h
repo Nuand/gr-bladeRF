@@ -24,7 +24,7 @@
 #include "common_sync_block.h"
 #include "bladerf_common.h"
 
-#include "osmosdr/ranges.h"
+#include "bladeRF/ranges.h"
 
 class bladerf_sink_c;
 
@@ -77,11 +77,11 @@ public:
            gr_vector_const_void_star &input_items,
            gr_vector_void_star &output_items);
 
-  osmosdr::meta_range_t get_sample_rates(void);
+  gr::bladeRF::meta_range_t get_sample_rates(void);
   double set_sample_rate(double rate);
   double get_sample_rate(void);
 
-  osmosdr::freq_range_t get_freq_range(size_t chan = 0);
+  gr::bladeRF::freq_range_t get_freq_range(size_t chan = 0);
   double set_center_freq(double freq, size_t chan = 0);
   double get_center_freq(size_t chan = 0);
 
@@ -89,8 +89,8 @@ public:
   double get_freq_corr(size_t chan = 0);
 
   std::vector<std::string> get_gain_names(size_t chan = 0);
-  osmosdr::gain_range_t get_gain_range(size_t chan = 0);
-  osmosdr::gain_range_t get_gain_range(const std::string &name,
+  gr::bladeRF::gain_range_t get_gain_range(size_t chan = 0);
+  gr::bladeRF::gain_range_t get_gain_range(const std::string &name,
                                        size_t chan = 0);
   bool set_gain_mode(bool automatic, size_t chan = 0);
   bool get_gain_mode(size_t chan = 0);
@@ -106,7 +106,7 @@ public:
   void set_dc_offset(const std::complex<double> &offset, size_t chan);
   void set_iq_balance(const std::complex<double> &balance, size_t chan);
 
-  osmosdr::freq_range_t get_bandwidth_range(size_t chan = 0);
+  gr::bladeRF::freq_range_t get_bandwidth_range(size_t chan = 0);
   double set_bandwidth(double bandwidth, size_t chan = 0);
   double get_bandwidth(size_t chan = 0);
 
