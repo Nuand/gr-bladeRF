@@ -678,14 +678,7 @@
 
 from gnuradio import gr, gr_unittest
 # from gnuradio import blocks
-try:
-    from bladeRF import sink
-except ImportError:
-    import os
-    import sys
-    dirname, filename = os.path.split(os.path.abspath(__file__))
-    sys.path.append(os.path.join(dirname, "bindings"))
-    from bladeRF import sink
+from bladeRF_python import sink
 
 class qa_sink(gr_unittest.TestCase):
 
@@ -695,14 +688,9 @@ class qa_sink(gr_unittest.TestCase):
     def tearDown(self):
         self.tb = None
 
-    def test_instance(self):
-        # FIXME: Test will fail until you pass sensible arguments to the constructor
-        instance = sink()
-
-    def test_001_descriptive_test_name(self):
-        # set up fg
-        self.tb.run()
-        # check data
+    def test_missing_channel_count(self):
+        with self.assertRaisesRegex(RuntimeError, "Missing nchan"):
+            sink()
 
 
 if __name__ == '__main__':
