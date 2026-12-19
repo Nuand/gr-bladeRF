@@ -774,6 +774,143 @@ int main(int argc, char **argv) {
           failures += !rejected || opens != opened;
         }
       }
+    } else if (test == "formats") {
+      for (unsigned minor : {6, 7}) {
+        runtime_version.minor = minor;
+        const std::string args = "bladerf=0,numchan=1,sample_format=16bit_packed";
+        gr_complex samples[3]{};
+        gr_vector_const_void_star in{samples};
+        gr_vector_void_star out{samples};
+        const int multiple = minor == 6 ? 2 : 1;
+        const int expected = minor == 6 ? 2 : 3;
+        for (bool tx : {false, true}) {
+          std::shared_ptr<gr::sync_block> block;
+          if (tx) block = make_bladerf_sink_c(args);
+          else block = make_bladerf_source_c(args);
+          failures += !block->start();
+          packed_count = 0;
+          const auto count = block->work(3, in, out);
+          if (count != expected || int(packed_count) != expected || block->output_multiple() != multiple) {
+            std::cerr << "unexpected packed transfer size " << count << "/" << packed_count << std::endl;
+            ++failures;
+          }
+          failures += !block->stop();
+        }
+      }
+      measure_drain = true;
+      {
+        auto sink = make_bladerf_sink_c("bladerf=0,numchan=1,sample_format=16bit_packed,buflen=8192");
+        std::vector<gr_complex> samples(8192);
+        gr_vector_const_void_star in{samples.data()};
+        gr_vector_void_star out;
+        failures += !sink->start() || sink->work(8192, in, out) != 8192;
+        failures += sink->work(1, in, out) != 1 || raw_pending != 1;
+        failures += sink->work(8191, in, out) != 8191 || raw_pending || !sink->stop();
+      }
+      measure_drain = false;
+      runtime_version.minor = 6;
+      for (const char *extra : {"", ",sample_format=8bit"}) {
+        const auto args = std::string("bladerf=0,numchan=1,feature=oversample,metadata=True") + extra;
+        auto source = make_bladerf_source_c(args);
+        failures += !source->start() || configured_format != BLADERF_FORMAT_SC8_Q7_META;
+        failures += !source->stop();
+        const auto before = opens;
+        try {
+          auto tx = make_bladerf_sink_c(args);
+          ++failures;
+        } catch (const std::runtime_error &error) {
+          failures += std::string(error.what()).find("2.7") == std::string::npos;
+        }
+        failures += opens != before;
+      }
+      runtime_version = {2, 7, 0, "fixture"};
+      for (bool classic : {false, true}) {
+        board_name = classic ? "bladerf1" : "bladerf2";
+        if (classic) fpga_version = {0, 16, 0, "fixture"};
+        else fpga_version = {0, 15, 3, "fixture"};
+        for (bool tx : {false, true}) {
+          for (const char *feature : {"", ",feature=oversample"}) {
+            const auto args = std::string("bladerf=0,numchan=1,sample_format=16bit_packed") + feature;
+            try {
+              if (tx) make_bladerf_sink_c(args);
+              else make_bladerf_source_c(args);
+              std::cerr << "accepted packed mode without FPGA support" << std::endl;
+              ++failures;
+            } catch (const std::runtime_error &error) {
+              failures += std::string(error.what()).find("0.16.0") == std::string::npos;
+            }
+          }
+        }
+      }
+      for (const char *model : {"bladerf1", "bladerf2"}) {
+        board_name = model;
+        if (std::string(model) == "bladerf1") fpga_version = {0, 16, 0, "fixture"};
+        else fpga_version = {0, 14, 0, "fixture"};
+        for (bool metadata : {false, true}) {
+          std::string args = "bladerf=0,numchan=1,feature=oversample,sample_format=16bit";
+          if (metadata) args += ",metadata=True";
+          if (std::string(model) == "bladerf1") {
+            try {
+              make_bladerf_source_c(args);
+              throw std::logic_error("oversampling accepted on Classic");
+            } catch (const std::runtime_error &) {}
+          } else {
+            auto rx = make_bladerf_source_c(args);
+            const auto format = metadata ? BLADERF_FORMAT_SC16_Q11_META : BLADERF_FORMAT_SC16_Q11;
+            if (!rx->start() || configured_format != format || !rx->stop())
+              throw std::runtime_error("oversampled SC16 RX on FPGA 0.14 failed");
+          }
+        }
+        const auto before = sync_calls;
+        for (bool tx : {false, true}) {
+          for (const char *option : {"sample_format=8bit", "sample_format=8bit,metadata=True", "feature=oversample"}) {
+            const auto args = std::string("bladerf=0,numchan=1,") + option;
+            try {
+              if (tx) make_bladerf_sink_c(args);
+              else make_bladerf_source_c(args);
+              std::cerr << "accepted unsupported SC8 on " << model << std::endl;
+              ++failures;
+            } catch (const std::runtime_error &error) {
+              failures += std::string(error.what()).find("0.15.0") == std::string::npos;
+            }
+          }
+        }
+        failures += sync_calls != before || opens != closes;
+      }
+      board_name = "bladerf2";
+      fpga_version = {0, 16, 0, "fixture"};
+      const std::pair<const char *, bladerf_format> options[] = {
+          {"sample_format=16bit_packed", BLADERF_FORMAT_SC16_Q11_PACKED},
+          {"sample_format=16bit_packed,metadata=False",
+           BLADERF_FORMAT_SC16_Q11_PACKED},
+          {"feature=oversample,sample_format=16bit_packed",
+           BLADERF_FORMAT_SC16_Q11_PACKED},
+          {"feature=oversample,sample_format=8bit", BLADERF_FORMAT_SC8_Q7},
+          {"sample_format=16bit", BLADERF_FORMAT_SC16_Q11},
+          {"feature=oversample,sample_format=8bit,metadata=True",
+           BLADERF_FORMAT_SC8_Q7_META},
+          {"sample_format=16bit,metadata=True",
+           BLADERF_FORMAT_SC16_Q11_META},
+          {"feature=oversample", BLADERF_FORMAT_SC8_Q7}};
+      for (const auto &option : options) {
+        for (bool tx : {false, true}) {
+          auto block = std::shared_ptr<gr::sync_block>();
+          if (tx) {
+            block =
+                make_bladerf_sink_c(std::string("bladerf=0,numchan=1,feature=default,") + option.first);
+          } else {
+            block =
+                make_bladerf_source_c(std::string("bladerf=0,numchan=1,feature=default,") + option.first);
+          }
+          failures += !block->start();
+          failures += configured_format != option.second;
+          const unsigned int started_calls = sync_calls;
+          failures += !block->start() || sync_calls != started_calls;
+          failures += !block->stop() || !block->stop() || enabled != 0;
+          failures += !block->start();
+          failures += !block->stop() || enabled != 0;
+        }
+      }
     } else if (test == "samples") {
       sample_pattern = true;
       for (const char *format : {"16bit", "16bit_packed", "8bit"}) {
@@ -1160,6 +1297,187 @@ int main(int argc, char **argv) {
           failures += !block->stop();
         }
       }
+    } else if (test == "trigger-layout") {
+      for (bool tx : {false, true}) {
+        for (const char *role : {"master", "slave"}) {
+          for (const char *signal : {"J51_1", "J71_4", "MINI_EXP_1"}) {
+            const std::string args =
+                std::string("bladerf=0,numchan=2,feature=default,trigger0=True,trigger1=True,trigger_role0=") +
+                role + ",trigger_role1=" + role + ",trigger_signal0=" + signal +
+                ",trigger_signal1=" + signal;
+            const unsigned int initialized = trigger_init_calls;
+            const unsigned int started = arm_calls;
+            const unsigned int fired = fire_calls;
+            std::shared_ptr<gr::sync_block> block;
+            if (tx) {
+              block = make_bladerf_sink_c(args);
+            } else {
+              block = make_bladerf_source_c(args);
+            }
+            failures += trigger_init_calls != initialized + 1;
+            failures += !block->start() || arm_calls != started + 1;
+            unsigned int expected_fires = fired;
+            if (std::string(role) == "master") {
+              ++expected_fires;
+            }
+            failures += fire_calls != expected_fires;
+            failures += !block->stop() || armed != 0 || enabled != 0;
+          }
+        }
+        bool rejected = false;
+        const std::string args = "bladerf=0,numchan=2,feature=default,"
+            "trigger0=True,trigger1=True,trigger_role0=master,trigger_role1=slave,"
+            "trigger_signal0=MINI_EXP_1,trigger_signal1=MINI_EXP_1";
+        try {
+          if (tx) {
+            auto sink = make_bladerf_sink_c(args);
+          } else {
+            auto source = make_bladerf_source_c(args);
+          }
+        } catch (const std::runtime_error &error) {
+          rejected = std::string(error.what()).find("share") != std::string::npos;
+        }
+        failures += !rejected;
+      }
+    } else if (test == "trigger-init") {
+      for (int status : {BLADERF_ERR_IO, BLADERF_ERR_NODEV}) {
+        trigger_init_status = status;
+        for (bool tx : {false, true}) {
+          bool threw = false;
+          const std::string args = "bladerf=0,numchan=1,feature=default,"
+              "trigger0=True,trigger_role0=master,trigger_signal0=MINI_EXP_1";
+          try {
+            if (tx) {
+              auto sink = make_bladerf_sink_c(args);
+            } else {
+              auto source = make_bladerf_source_c(args);
+            }
+          } catch (const std::runtime_error &) {
+            threw = true;
+          }
+          failures += !threw || opens != closes || armed != 0;
+        }
+      }
+    } else if (test == "rx-trigger" || test == "tx-trigger") {
+      const bool tx = test == "tx-trigger";
+      const std::string args = "bladerf=0,numchan=2,feature=default,"
+          "trigger0=True,trigger_role0=master,trigger_signal0=MINI_EXP_1,"
+          "trigger1=True,trigger_role1=master,trigger_signal1=MINI_EXP_1";
+      std::shared_ptr<gr::sync_block> block;
+      if (tx) {
+        block = make_bladerf_sink_c(args);
+      } else {
+        block = make_bladerf_source_c(args);
+      }
+      trigger_fail_channel = BLADERF_CHANNEL_RX(0);
+      if (tx) {
+        trigger_fail_channel = BLADERF_CHANNEL_TX(0);
+      }
+      const auto prepared = sync_calls;
+      trigger_arm_status = BLADERF_ERR_IO;
+      failures += block->start() || armed != 0 || enabled != 0 || allocations != 0;
+      failures += sync_calls != prepared;
+      trigger_arm_status = 0;
+      failures += !block->stop();
+      trigger_fire_status = BLADERF_ERR_IO;
+      failures += block->start() || armed != 0 || enabled != 0 || allocations != 0;
+      trigger_fire_status = 0;
+      failures += !block->stop() || !block->start();
+      const unsigned int started_arms = arm_calls;
+      const unsigned int started_fires = fire_calls;
+      failures += !block->start() || arm_calls != started_arms ||
+                  fire_calls != started_fires;
+      trigger_disarm_status = BLADERF_ERR_IO;
+      failures += block->stop() || armed != 0 || enabled != 0 || allocations != 0;
+      trigger_disarm_status = 0;
+      failures += !block->start() || arm_calls != started_arms + 1;
+      trigger_disarm_status = BLADERF_ERR_NODEV;
+      const unsigned int stopped_calls = disable_calls;
+      const unsigned int stopped_triggers = disarm_calls;
+      failures += !block->stop() || armed != 0 || enabled != 0 || allocations != 0;
+      failures += disable_calls != stopped_calls || disarm_calls != stopped_triggers + 1;
+      trigger_disarm_status = 0;
+      failures += !block->stop() || !block->start() || !block->stop();
+      failures += armed != 0 || enabled != 0 || allocations != 0;
+    } else {
+      const bool tx = test.find("tx-") == 0;
+      const std::string args = "bladerf=0,numchan=2,feature=default";
+      std::shared_ptr<gr::sync_block> block;
+      if (tx) {
+        block = make_bladerf_sink_c(args);
+      } else {
+        block = make_bladerf_source_c(args);
+      }
+      std::array<gr_complex, 16> input, output;
+      input.fill(gr_complex(0.25f, 0));
+      output.fill(gr_complex(7, 7));
+      gr_vector_const_void_star inputs{input.data(), input.data()};
+      gr_vector_void_star outputs{output.data(), output.data()};
+      if (test.find("start") != std::string::npos) {
+        sync_status = BLADERF_ERR_IO;
+        failures += block->start();
+        failures += block->work(8, inputs, outputs) != gr::block::WORK_DONE;
+        sync_status = 0;
+        fail_channel = BLADERF_CHANNEL_RX(1);
+        if (tx) {
+          fail_channel = BLADERF_CHANNEL_TX(1);
+        }
+        failures += block->start() || enabled != 0;
+        failures += block->work(8, inputs, outputs) != gr::block::WORK_DONE;
+        fail_channel = BLADERF_CHANNEL_INVALID;
+        const auto prepared = sync_calls;
+        fail_allocations = true;
+        std::atomic<unsigned int> started(0);
+        const auto retry = [&] {
+          for (int attempt = 0; attempt < 64; ++attempt) {
+            if (block->start()) ++started;
+          }
+        };
+        std::thread concurrent(retry);
+        retry();
+        concurrent.join();
+        fail_allocations = false;
+        failures += started != 0 || enabled != 0 || sync_calls != prepared;
+        for (unsigned int allocation : {1u, 2u}) {
+          allocation_failure = allocation;
+          failures += block->start() || enabled != 0 || sync_calls != prepared;
+          failures += block->work(8, inputs, outputs) != gr::block::WORK_DONE;
+        }
+      }
+      failures += !block->start();
+      if (test.find("work") != std::string::npos) {
+        receive_status = transmit_status = BLADERF_ERR_NODEV;
+        failures += block->work(8, inputs, outputs) != gr::block::WORK_DONE;
+        failures += !block->stop() || !block->start();
+        receive_status = transmit_status = BLADERF_ERR_TIMEOUT;
+        if (!tx) {
+          failures += block->work(8, inputs, outputs) != 0;
+          failures += block->work(8, inputs, outputs) != 0;
+        }
+        failures += block->work(8, inputs, outputs) != gr::block::WORK_DONE;
+        failures +=
+            !std::all_of(output.begin(), output.end(), [](gr_complex value) {
+              return value == gr_complex(7, 7);
+            });
+      }
+      if (test.find("stop") != std::string::npos) {
+        disable_status = BLADERF_ERR_NODEV;
+        if (test.find("stop-error") != std::string::npos) {
+          disable_status = BLADERF_ERR_IO;
+        }
+      }
+      const bool stopped = block->stop();
+      failures += stopped != (disable_status != BLADERF_ERR_IO);
+      if (disable_status == BLADERF_ERR_NODEV) {
+        failures += disable_calls != 1;
+      }
+      const unsigned int stopped_calls = disable_calls;
+      failures += block->stop() != stopped;
+      if (stopped) failures += disable_calls != stopped_calls;
+      else failures += disable_calls == stopped_calls;
+      disable_status = receive_status = transmit_status = 0;
+      failures += !block->start();
+      failures += !block->stop() || enabled != 0;
     }
   } catch (const std::exception &error) {
     std::cerr << test << ": unexpected exception: " << error.what()
