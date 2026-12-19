@@ -30,8 +30,13 @@ parameters:
 - id: metadata
   label: Metadata
   dtype: enum
-  default: auto
+  default: 'False'
+% if sourk == 'sink':
+  options: ['False', 'True', 'continuous']
+  option_labels: ['Disabled', 'Tagged bursts', 'Continuous']
+% else:
   options: ['False', 'True']
+% endif
   hide: part
   
 - id: device_id
@@ -49,7 +54,7 @@ parameters:
   
 - id: fpga_image
   label: 'FPGA image'
-  dtype: string
+  dtype: file_open
   hide: ${'$'}{ 'none' if fpga_reload == 'True' else 'part'}  
   
 - id: nchan
@@ -58,6 +63,13 @@ parameters:
   default: 1
   options: [ ${", ".join([str(n) for n in range(1, max_nchan+1)])} ]
   
+- id: ${rf.lower()}_channel
+  label: '${rf} Channel'
+  dtype: enum
+  default: ${rf}1
+  options: [${rf}1, ${rf}2]
+  hide: ${'$'}{'none' if nchan == 1 else 'all'}
+
 - id: verbosity
   label: 'Verbosity'
   dtype: enum
@@ -78,7 +90,7 @@ parameters:
   default: 16bit
   
   options: ['16bit', '8bit', '16bit_packed']
-  option_labels: [16bit, 8bit, "16bit_packed"]
+  option_labels: [SC16_Q11, SC8_Q7, SC16_Q11_PACKED]
 - id: sample_rate
   label: 'Sample Rate (sps)'
   dtype: real
@@ -119,6 +131,12 @@ parameters:
   default: 512
   hide: ${'$'}{ 'none' if use_ref_clk == 'True' else 'part'}
 
+- id: stream_timeout
+  label: 'Stream timeout (ms)'
+  dtype: int
+  default: 3000
+  hide: part
+
 - id: in_clk
   label: 'Input clock'
   dtype: enum
@@ -130,7 +148,7 @@ parameters:
   label: 'Output clock'
   dtype: enum
   default: False
-  options: [False, True]
+  options: ['False', 'True']
   option_labels: ['Disable', 'Enable']
   
 - id: use_dac
@@ -207,6 +225,9 @@ parameters:
   
 ${params}
 
+asserts:
+- ${'$'}{ 0 < stream_timeout <= 4294967295 }
+
 inputs:
 - domain: message
   id: pmic_in
@@ -218,7 +239,7 @@ outputs:
 
 % endif
 - domain: stream
-  dtype: ${'$'}{type.type}
+  dtype: complex
   multiplicity: ${'$'}{nchan}
 % if sourk == 'sink':
 outputs:
@@ -241,12 +262,13 @@ templates:
              + ",verbosity=" + '${'$'}{verbosity}'
              + ",feature=" + '${'$'}{feature}'
              + ",sample_format=" + '${'$'}{sample_format}'
-             + ",fpga=" + str(${'$'}{fpga_image})
+             + ",fpga=" + str(${'$'}{fpga_image}).replace("\\\\", "\\\\\\\\").replace(",", "\\\\,").replace("'", "\\\\'")
              + ",fpga-reload=" + '${'$'}{fpga_reload}'
              + ",use_ref_clk=" + '${'$'}{use_ref_clk}'
              + ",ref_clk=" + str(int(${'$'}{ref_clk}))
              + ",buflen=" + str(int(${'$'}{buflen}))
              + ",buffers=" + str(int(${'$'}{buffers}))
+             + ",stream_timeout=" + str(${'$'}{stream_timeout})
              + ",in_clk=" + '${'$'}{in_clk}'
              + ",out_clk=" + str(${'$'}{out_clk})
              + ",use_dac=" + '${'$'}{use_dac}'
@@ -268,17 +290,23 @@ templates:
              
              
     )
+    ${'%'} if context.get('nchan')() == 1:
+    self.${'$'}{id}.set_antenna('${'$'}{${rf.lower()}_channel}', 0)
+    ${'%'} endif
     self.${'$'}{id}.set_sample_rate(${'$'}{sample_rate})
     self.${'$'}{id}.set_center_freq(${'$'}{freq},0)
     self.${'$'}{id}.set_bandwidth(${'$'}{bw},0)
     % for n in range(max_nchan):
-    ${'%'} if context.get('nchan')() > ${n}:    
+    ${'%'} if context.get('nchan')() > ${n}:
     % if sourk == 'source':
     self.${'$'}{id}.set_dc_offset_mode(${'$'}{${'dc_offset_mode' + str(n)}}, ${n})
     self.${'$'}{id}.set_iq_balance_mode(${'$'}{${'iq_balance_mode' + str(n)}}, ${n})
-    self.${'$'}{id}.set_gain_mode(${'$'}{${'gain_mode' + str(n)}}, ${n})    
-    % endif
+    self.${'$'}{id}.set_gain_mode(${'$'}{${'gain_mode' + str(n)}}, ${n})
+    if not ${'$'}{${'gain_mode' + str(n)}}:
+        self.${'$'}{id}.set_gain(${'$'}{${'gain' + str(n)}}, ${n})
+    % else:
     self.${'$'}{id}.set_gain(${'$'}{${'gain' + str(n)}}, ${n})
+    % endif
     self.${'$'}{id}.set_if_gain(${'$'}{${'if_gain' + str(n)}}, ${n})    
     ${'%'} endif
     % endfor
@@ -291,8 +319,10 @@ templates:
     - set_dc_offset_mode(${'$'}{${'dc_offset_mode' + str(n)}}, ${n})
     - set_iq_balance_mode(${'$'}{${'iq_balance_mode' + str(n)}}, ${n})
     - set_gain_mode(${'$'}{${'gain_mode' + str(n)}} == True, ${n})
-    % endif
+    - set_gain(${'$'}{${'gain' + str(n)}}, ${n}) if not ${'$'}{${'gain_mode' + str(n)}} else None
+    % else:
     - set_gain(${'$'}{${'gain' + str(n)}}, ${n})
+    % endif
     - set_if_gain(${'$'}{${'if_gain' + str(n)}}, ${n})
     % endfor
 
@@ -303,7 +333,12 @@ documentation: |-
   Device serial id. If 'device' are not specified, the first available device is used.
   
   Metadata:
+% if sourk == 'sink':
+  In Tagged bursts mode, only samples between tx_sob and tx_eob tags on input 0 are sent.
+  Continuous sends every sample in one burst until stop and ignores burst tags.
+% else:
   Provide metadata with samples
+% endif
   
   FPGA reload:
   Reload reload FPGA image by 'FPGA image' path.
@@ -314,6 +349,10 @@ documentation: |-
   Num Channels:
   Selects the total number of channels in this multi-device configuration. Required when specifying multiple device arguments.
 
+  ${rf} Channel:
+  With one ${direction}, select ${rf}1 or ${rf}2 for stream 0. ${rf}2 requires a two-${connector}
+  device. With two ${direction}s, stream 0 uses ${rf}1 and stream 1 uses ${rf}2.
+
   Verbosity:
   Sets the filter level for displayed log messages.
 
@@ -321,11 +360,18 @@ documentation: |-
   Sets an availble bladeRF device feature.
 
   Sample Format:
-  Sets the sample format to either 16bit or 8bit.
-  8bit mode allows for a faster sampling rate.
+  Widths are per I or Q component. GNU Radio streams complex floats.
+  SC16_Q11 sign-extends each signed 12-bit value to 16 bits (4 bytes per I/Q pair).
+  SC8_Q7 uses signed 8-bit values (2 bytes per I/Q pair).
+  SC16_Q11_PACKED carries the same Q11 values in 3 bytes per I/Q pair over USB.
+  Packed Q11 does not support metadata.
   
   Sample Rate:
   The sample rate is the number of samples per second output by this block on each channel.
+
+  Stream timeout:
+  Positive maximum wait in milliseconds for each stream transfer. Set this longer than
+  the expected external-trigger delay (for example, 30000 for a 20 second wait).
   
   Reference clock:
   Value of reference clock
@@ -523,10 +569,10 @@ if __name__ == '__main__':
 
         if tail.endswith('source.block.yml'):
             sourk = 'source'
-            direction = 'out'
+            rf, direction, connector = 'RX', 'output', 'input'
         elif tail.endswith('sink.block.yml'):
             sourk = 'sink'
-            direction = 'in'
+            rf, direction, connector = 'TX', 'input', 'output'
         else:
             raise Exception("is {} a source or sink?".format(file))
 
@@ -544,5 +590,7 @@ if __name__ == '__main__':
                 prefix=prefix,
                 sourk=sourk,
                 direction=direction,
+                rf=rf,
+                connector=connector,
             )
         )
