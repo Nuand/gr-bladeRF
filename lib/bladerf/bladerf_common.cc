@@ -1050,12 +1050,18 @@ double bladerf_common::set_bandwidth(double bandwidth, bladerf_channel ch)
     /* bandwidth of 0 means automatic filter selection */
     /* select narrower filters to prevent aliasing */
     bandwidth = get_sample_rate(ch) * 0.75;
+    if (_feature == BLADERF_FEATURE_OVERSAMPLE) {
+      bandwidth = filter_bandwidths(ch).clip(bandwidth);
+    }
   }
 
   bwint = static_cast<uint32_t>(bandwidth + 0.5);
 
   status = bladerf_set_bandwidth(_dev.get(), ch, bwint, NULL);
-  if (status != 0) {
+  if (status == BLADERF_ERR_UNSUPPORTED &&
+      _feature == BLADERF_FEATURE_OVERSAMPLE) {
+    BLADERF_WARNING("Oversample filter bandwidth is fixed; retaining it.");
+  } else if (status != 0) {
     BLADERF_THROW_STATUS(status, "could not set bandwidth");
   }
 
