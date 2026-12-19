@@ -1167,6 +1167,7 @@ int main(int argc, char **argv) {
         }
         std::cout << format << " tagged samples " << captured_samples.size() / 2 << std::endl;
         failures += captured_samples != expected || burst_starts != 3 || burst_ends != 3 || enabled != 0;
+        failures += tx_truncated;
       }
     } else if (test == "tx-rate") {
       auto tx = make_bladerf_sink_c("bladerf=0,numchan=1,feature=default");
@@ -1196,6 +1197,212 @@ int main(int argc, char **argv) {
       }
       failures += send.get() != 4096 || changing != std::future_status::timeout;
       failures += rate.get() != 2000000 || !tx->stop();
+    } else if (test == "tx-drain") {
+      measure_drain = true;
+      {
+        auto tx = gr::bladeRF::sink::make("bladerf=0,numchan=1,feature=default");
+        auto rx = gr::bladeRF::source::make("bladerf=0,numchan=1,feature=default");
+        if (tx->set_sample_rate(1e6) != 1e6 || rx->set_sample_rate(10e6) != 10e6 ||
+            tx->set_sample_rate(1e6) != 1e6 || rx->get_sample_rate() != 1e6) {
+          std::cerr << "public TX cached the shared RX rate" << std::endl;
+          ++failures;
+        }
+        const auto writes = rate_writes;
+        if (tx->set_sample_rate(1e6) != 1e6 || rate_writes != writes) {
+          std::cerr << "duplicate TX rate reprogrammed micro" << std::endl;
+          ++failures;
+        }
+        auto reload = gr::bladeRF::sink::make(
+            "bladerf=0,numchan=1,feature=default,fpga=fixture.rbf,fpga-reload=True");
+        if (reload->get_sample_rate() != 30720000 || reload->set_sample_rate(1e6) != 1e6 ||
+            tx->get_sample_rate() != 1e6 || rate_writes != writes + 1) {
+          std::cerr << "duplicate TX rate survived FPGA reload" << std::endl;
+          ++failures;
+        }
+      }
+      std::vector<gr_complex> samples(12 * 4096, gr_complex(0.25f, 0));
+      {
+        gr::tag_t sob{}, eob{};
+        sob.key = pmt::mp("tx_sob");
+        eob.key = pmt::mp("tx_eob");
+        sob.value = eob.value = pmt::PMT_T;
+        eob.offset = samples.size() - 1;
+        auto input = gr::blocks::vector_source_c::make(samples, false, 1, {sob, eob});
+        auto sink = make_bladerf_sink_c(
+            "bladerf=0,numchan=1,metadata=True,feature=default,buffers=2,transfers=1,buflen=4096");
+        auto tb = gr::make_top_block("continuous TX burst");
+        tb->connect(input, 0, sink, 0);
+        tb->run();
+        if (tx_truncated) std::cerr << "muted tag-free continuation" << std::endl;
+        failures += tx_truncated;
+        for (const unsigned length : {4084u, 4085u, 2u}) {
+          pace_bursts = length == 2;
+          std::vector<gr::tag_t> sequence;
+          for (unsigned i = 0; i < 32; ++i) {
+            sob.offset = i * length;
+            eob.offset = sob.offset + length - 1;
+            sequence.push_back(sob);
+            sequence.push_back(eob);
+          }
+          tx_delivery = {};
+          tx_truncated = false;
+          auto bursts = gr::blocks::vector_source_c::make(
+              std::vector<gr_complex>(32 * length, gr_complex(0.25f, 0)), false, 1, sequence);
+          auto graph = gr::make_top_block("repeated tagged TX");
+          graph->connect(bursts, 0, sink, 0);
+          graph->run();
+          const bool extra = std::chrono::steady_clock::now() > tx_delivery + std::chrono::milliseconds(50);
+          if (extra || tx_truncated) std::cerr << "incorrect flush at " << length << std::endl;
+          failures += extra || tx_truncated;
+        }
+      }
+      gr_vector_const_void_star in{samples.data()};
+      gr_vector_void_star out;
+      tx_delivery = {};
+      tx_truncated = false;
+      for (bool cached : {true, false}) {
+        auto sink = make_bladerf_sink_c("bladerf=0,numchan=1,feature=default");
+        fail_rate_read = !cached;
+        failures += !sink->start();
+        for (int i = 0; i < 6; ++i) failures += sink->work(4096, in, out) != 4096;
+        fail_rate_read = true;
+        if (cached) {
+          try {
+            sink->set_sample_rate(100e6);
+            ++failures;
+          } catch (const std::runtime_error &) {}
+        }
+        failures += sink->stop() != cached;
+        if (cached && tx_truncated) std::cerr << "lost TX tail after rate read failure" << std::endl;
+        failures += cached && tx_truncated;
+        fail_rate_read = false;
+        tx_delivery = {};
+        tx_truncated = false;
+      }
+      auto packed = make_bladerf_sink_c(
+          "bladerf=0,numchan=1,feature=default,buffers=2,transfers=1,buflen=1024,sample_format=16bit_packed");
+      failures += !packed->start();
+      for (int i = 0; i < 8; ++i) {
+        failures += packed->work(1024, in, out) != 1024;
+        if (i == 6) std::this_thread::sleep_for(std::chrono::milliseconds(12));
+      }
+      failures += !packed->stop() || raw_pending != 0;
+      if (tx_truncated) std::cerr << "muted rounded native TX buffer" << std::endl;
+      failures += tx_truncated;
+      tx_delivery = {};
+      tx_truncated = false;
+      {
+        auto limited = make_bladerf_sink_c("bladerf=0,numchan=1,feature=default,stream_timeout=10");
+        failures += !limited->start();
+        for (int i = 0; i < 12; ++i) failures += limited->work(4096, in, out) != 4096;
+        failures += !limited->stop();
+        if (tx_truncated) std::cerr << "cut playback at the USB timeout" << std::endl;
+        failures += tx_truncated;
+      }
+      tx_delivery = {};
+      tx_truncated = false;
+      auto paced = make_bladerf_sink_c(
+          "bladerf=0,numchan=1,feature=default,buffers=2,transfers=1,buflen=4096");
+      failures += !paced->start();
+      for (int i = 0; i < 4; ++i) failures += paced->work(4096, in, out) != 4096;
+      failures += !paced->stop();
+      if (tx_truncated) std::cerr << "lost samples beyond the host ring" << std::endl;
+      failures += tx_truncated;
+      tx_delivery = {};
+      tx_truncated = false;
+      fail_rate_read = true;
+      failures += !paced->start();
+      fail_rate_read = false;
+      for (int i = 0; i < 24; ++i) failures += paced->work(4096, in, out) != 4096;
+      std::this_thread::sleep_until(tx_delivery + std::chrono::milliseconds(10));
+      failures += paced->work(4096, in, out) != 4096;
+      const auto end = tx_delivery + std::chrono::milliseconds(50);
+      failures += !paced->stop() || tx_truncated;
+      if (std::chrono::steady_clock::now() > end) {
+        std::cerr << "waited for fully played samples" << std::endl;
+        ++failures;
+      }
+      failures += !paced->start();
+      for (int i = 0; i < 8; ++i) failures += paced->work(4096, in, out) != 4096;
+      transmit_status = BLADERF_ERR_TIMEOUT;
+      const auto beforeTimeout = stream_calls.load();
+      failures += paced->work(4096, in, out) != gr::block::WORK_DONE;
+      failures += !paced->stop() || stream_calls != beforeTimeout + 1;
+      if (tx_truncated) std::cerr << "timeout discarded accepted TX" << std::endl;
+      failures += tx_truncated;
+      transmit_status = 0;
+      tx_delivery = {};
+      tx_truncated = false;
+      drain_rate = 524288;
+      {
+        auto pending = make_bladerf_sink_c("bladerf=0,numchan=1,feature=default,buflen=4096,buffers=512,stream_timeout=3000");
+        failures += !pending->start();
+        for (int i = 0; i < 448; ++i) failures += pending->work(4096, in, out) != 4096;
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (!pending->stop() || tx_truncated) {
+          std::cerr << "producer pause consumed stop timeout" << std::endl;
+          ++failures;
+        }
+        tx_delivery = {};
+        tx_truncated = false;
+      }
+      failures += !paced->start() || paced->work(4096, in, out) != 4096 ||
+                  paced->work(2048, in, out) != 2048;
+      transmit_status = BLADERF_ERR_TIMEOUT;
+      const auto beforePartial = stream_calls.load();
+      failures += paced->work(4096, in, out) != gr::block::WORK_DONE;
+      failures += !paced->stop() || stream_calls != beforePartial + 1 || raw_pending != 0;
+      if (tx_truncated) std::cerr << "timeout truncated accepted prefix" << std::endl;
+      failures += tx_truncated;
+      transmit_status = 0;
+      tx_delivery = {};
+      tx_truncated = false;
+      drain_rate = 1000000;
+      failures += !paced->start();
+      for (int i = 0; i < 64; ++i) failures += paced->work(4096, in, out) != 4096;
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      failures += paced->set_sample_rate(10e6) != 10e6;
+      failures += paced->work(4096, in, out) != 4096;
+      failures += !paced->stop();
+      if (tx_truncated) std::cerr << "rate increase truncated queued TX" << std::endl;
+      failures += tx_truncated;
+      tx_delivery = {};
+      tx_truncated = false;
+      auto source = make_bladerf_source_c("bladerf=0,numchan=1,feature=default");
+      failures += source->set_sample_rate(1e6) != 1e6;
+      failures += !paced->start() || !source->start();
+      for (int i = 0; i < 64; ++i) failures += paced->work(4096, in, out) != 4096;
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      failures += source->set_sample_rate(10e6) != 10e6;
+      failures += !paced->stop() || !source->stop();
+      if (tx_truncated) std::cerr << "shared RX clock truncated queued TX" << std::endl;
+      failures += tx_truncated;
+      for (bool rx : {false, true}) {
+        tx_delivery = {};
+        tx_truncated = false;
+        failures += paced->set_sample_rate(1e6) != 1e6;
+        failures += !paced->start() || !source->start();
+        for (int i = 0; i < 64; ++i) failures += paced->work(4096, in, out) != 4096;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        missing_rate = true;
+        try {
+          if (rx) source->set_sample_rate(10e6);
+          else paced->set_sample_rate(10e6);
+          std::cerr << "accepted a missing actual sample rate" << std::endl;
+          ++failures;
+        } catch (const std::runtime_error &) {}
+        missing_rate = false;
+        fail_after_rate = true;
+        try {
+          if (rx) source->set_sample_rate(10e6);
+          else paced->set_sample_rate(10e6);
+          ++failures;
+        } catch (const std::runtime_error &) {}
+        fail_after_rate = false;
+        failures += !paced->stop() || !source->stop();
+        if (tx_truncated) std::cerr << "rate read error truncated queued TX" << std::endl;
+        failures += tx_truncated;
+      }
     } else if (test == "tx-tag-error") {
       for (unsigned fail : {1u, 2u}) {
         gr::tag_t sob{}, eob{};
@@ -1516,6 +1723,219 @@ int main(int argc, char **argv) {
           failures += block->work(8, inputs, outputs) != 8 || transfer_timeout != 20000;
           failures += !block->stop();
         }
+      }
+    } else if (test == "trigger-master") {
+      for (const auto &config : {std::make_pair(6, true), std::make_pair(6, false),
+                                 std::make_pair(7, true), std::make_pair(7, false)}) {
+        runtime_version.minor = config.first;
+        const bool local = config.second;
+        drain_rate = 3000000;
+        rx_admitted = {};
+        pin_fired = {};
+        rate_waiting = {};
+        rx_finished = {};
+        const std::string args = "bladerf=0,numchan=1,feature=default";
+        auto rx = make_bladerf_source_c(args +
+            ",trigger0=True,trigger_role0=slave,trigger_signal0=MINI_EXP_1");
+        std::string tx_args = args;
+        if (local) tx_args += ",trigger0=True,trigger_role0=master,trigger_signal0=MINI_EXP_1";
+        auto tx = make_bladerf_sink_c(tx_args);
+        if (!rx->start() || (!local && !tx->start())) return 1;
+        gr_complex samples[8]{};
+        gr_vector_void_star out{samples};
+        gr_vector_const_void_star in;
+        gated_rate = true;
+        auto read = std::async(std::launch::async, [&] { return rx->work(8, in, out); });
+        rx_admitted.get_future().wait();
+        auto fast = std::async(std::launch::async, [&] {
+          try {
+            rx->set_sample_rate(100e6);
+            return false;
+          } catch (const std::runtime_error &) {}
+          return check_maximum_rate(*rx) && rx->set_sample_rate(3000000) == 3000000 &&
+                 rx->set_sample_rate(3000000.5) == 3000000;
+        });
+        const auto result = fast.wait_for(std::chrono::milliseconds(200));
+        auto rate = std::async(std::launch::async, [&] {
+          rate_waiting.set_value();
+          return rx->set_sample_rate(2000000);
+        });
+        rate_waiting.get_future().wait();
+        if (config.first == 7) {
+          failures += rate.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready ||
+                      drain_rate != 2000000;
+        } else {
+          failures += rate.wait_for(std::chrono::milliseconds(50)) != std::future_status::timeout;
+        }
+        if (local) {
+          failures += !tx->start();
+        } else {
+          std::vector<gr_complex> payload(4096);
+          gr_vector_const_void_star inputs{payload.data()};
+          gr_vector_void_star outputs;
+          auto send = std::async(std::launch::async, [&] { return tx->work(4096, inputs, outputs); });
+          const auto ready = send.wait_for(std::chrono::milliseconds(200));
+          pin_fired.set_value();
+          if (send.get() != 4096 || ready != std::future_status::ready) {
+            std::cerr << "independent TX stalled behind triggered RX rate change" << std::endl;
+            ++failures;
+          }
+        }
+        if (read.get() != 8 || rate.get() != 2000000) {
+          std::cerr << "RX rate change blocked the TX trigger needed by RX" << std::endl;
+          ++failures;
+        }
+        if (!fast.get() || result != std::future_status::ready) {
+          std::cerr << "unchanged or invalid RX rate blocked on samples" << std::endl;
+          ++failures;
+        }
+        gated_rate = false;
+        failures += !tx->stop() || !rx->stop();
+      }
+      runtime_version.minor = 6;
+      {
+        auto rx = make_bladerf_source_c("bladerf=0,numchan=1,feature=default,"
+            "trigger0=True,trigger_role0=master,trigger_signal0=MINI_EXP_1");
+        if (!rx->start()) return 1;
+        pause_trigger_init = true;
+        auto creating = std::async(std::launch::async, [] {
+          return make_bladerf_sink_c("bladerf=0,numchan=1,feature=default,"
+              "trigger0=True,trigger_role0=slave,trigger_signal0=MINI_EXP_1");
+        });
+        if (trigger_started.get_future().wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+          resume_trigger.set_value();
+          return 1;
+        }
+        auto stopping = std::async(std::launch::async, [&] { return rx->stop(); });
+        const auto early = stopping.wait_for(std::chrono::milliseconds(100));
+        resume_trigger.set_value();
+        auto tx = creating.get();
+        pause_trigger_init = false;
+        if (early != std::future_status::timeout) std::cerr << "stop raced TX trigger setup" << std::endl;
+        failures += early != std::future_status::timeout || !stopping.get() || !tx || driving || armed;
+      }
+      {
+        measure_drain = true;
+        drain_rate = 524288;
+        auto tx = make_bladerf_sink_c("bladerf=0,numchan=1,feature=default,buflen=4096,buffers=512,"
+            "stream_timeout=3000,trigger0=True,trigger_role0=slave,trigger_signal0=MINI_EXP_1");
+        auto rx = make_bladerf_source_c("bladerf=0,numchan=1,feature=default,"
+            "trigger0=True,trigger_role0=master,trigger_signal0=MINI_EXP_1");
+        if (!tx->start()) return 1;
+        std::vector<gr_complex> samples(4096);
+        gr_vector_const_void_star in{samples.data()};
+        gr_vector_void_star out;
+        for (int i = 0; i < 448; ++i) failures += tx->work(4096, in, out) != 4096;
+        tx_delivery = std::chrono::steady_clock::now() + std::chrono::milliseconds(3500);
+        if (!rx->start()) return 1;
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        if (!tx->stop() || tx_truncated) {
+          std::cerr << "lost playback time after local trigger fired" << std::endl;
+          ++failures;
+        }
+        failures += !rx->stop() || driving || armed || enabled;
+        measure_drain = false;
+        tx_delivery = {};
+        tx_truncated = false;
+        drain_rate = 1000000;
+      }
+      enum StopOrder { rxFirst, txFirst, queryFailure, disarmFailure };
+      for (const auto order : {rxFirst, txFirst, queryFailure, disarmFailure}) {
+        measure_drain = true;
+        auto rx = make_bladerf_source_c("bladerf=0,numchan=1,feature=default,"
+            "trigger0=True,trigger_role0=master,trigger_signal0=MINI_EXP_1");
+        auto tx = make_bladerf_sink_c("bladerf=0,numchan=1,feature=default,"
+            "trigger0=True,trigger_role0=slave,trigger_signal0=MINI_EXP_1");
+        if (!tx->start() || !rx->start() || !driving) return 1;
+        std::vector<gr_complex> samples(4096);
+        gr_vector_const_void_star in{samples.data()};
+        gr_vector_void_star out;
+        for (int i = 0; i < 6; ++i) failures += tx->work(4096, in, out) != 4096;
+        if (order == txFirst) failures += !tx->stop() || !rx->stop();
+        else if (order == rxFirst) {
+          failures += !rx->stop();
+          reject_disarm = true;
+          failures += tx->stop();
+          reject_disarm = false;
+          failures += !tx->stop();
+        }
+        else {
+          if (order == queryFailure) trigger_query_status = BLADERF_ERR_IO;
+          reject_disarm = order == disarmFailure;
+          failures += rx->stop() || !driving;
+          trigger_query_status = 0;
+          failures += rx->stop() || !driving;
+          failures += tx->stop() == reject_disarm;
+          reject_disarm = false;
+          failures += !tx->stop() || !rx->stop();
+        }
+        if (tx_truncated) std::cerr << "released RX master before TX tail" << std::endl;
+        failures += tx_truncated || driving || armed || enabled;
+        measure_drain = false;
+        tx_truncated = false;
+        tx_delivery = {};
+      }
+      {
+        measure_drain = true;
+        auto rx = make_bladerf_source_c("bladerf=0,numchan=1,feature=default,"
+            "trigger0=True,trigger_role0=slave,trigger_signal0=MINI_EXP_1");
+        auto tx = make_bladerf_sink_c("bladerf=0,numchan=1,feature=default,"
+            "trigger0=True,trigger_role0=master,trigger_signal0=MINI_EXP_1");
+        if (!rx->start() || !tx->start() || !driving) return 1;
+        std::vector<gr_complex> samples(4096);
+        gr_vector_const_void_star in{samples.data()};
+        gr_vector_void_star out;
+        for (int i = 0; i < 6; ++i) failures += tx->work(4096, in, out) != 4096;
+        failures += !tx->stop() || driving || !armed || !rx->stop();
+        if (tx_truncated) std::cerr << "released master before TX tail" << std::endl;
+        failures += tx_truncated;
+        measure_drain = false;
+        tx_truncated = false;
+      }
+      const std::string args = "bladerf=0,numchan=2,feature=default,"
+          "trigger1=True,trigger_role1=master,trigger_signal1=MINI_EXP_1";
+      for (bool tx_first : {false, true}) {
+        std::shared_ptr<gr::sync_block> first = make_bladerf_source_c(args);
+        std::shared_ptr<gr::sync_block> second = make_bladerf_sink_c(args);
+        if (tx_first) first.swap(second);
+        trigger_fire_status = BLADERF_ERR_IO;
+        failures += first->start() || driving != 0;
+        trigger_fire_status = 0;
+        failures += !first->start() || !driving;
+        const auto before = arm_calls;
+        failures += second->start() || arm_calls != before;
+        reject_disarm = true;
+        failures += first->stop() || !driving;
+        failures += second->start() || arm_calls != before;
+        failures += first->stop() || !driving;
+        reject_disarm = false;
+        failures += !first->stop() || driving != 0;
+        failures += !second->start() || !driving;
+        failures += !second->stop() || driving != 0;
+        failures += !first->start();
+        reject_disarm = true;
+        failures += first->stop();
+        first.reset();
+        failures += second->start();
+        reject_disarm = false;
+        failures += !second->start() || driving != (tx_first ? 1u : 2u);
+        failures += !second->stop() || driving != 0;
+        failures += !second->start();
+        reject_disarm = true;
+        failures += second->stop();
+        second.reset();
+        if (tx_first) first = make_bladerf_sink_c(args);
+        else first = make_bladerf_source_c(args);
+        const auto writes = arm_calls;
+        failures += first->start() || arm_calls != writes;
+        reject_disarm = false;
+        if (tx_first) second = make_bladerf_source_c(args);
+        else second = make_bladerf_sink_c(args);
+        failures += !second->start() || !second->stop() || driving;
+        trigger_init_status = BLADERF_ERR_IO;
+        failures += first->start();
+        trigger_init_status = 0;
+        failures += !first->start() || !first->stop() || driving;
       }
     } else if (test == "trigger-layout") {
       for (bool tx : {false, true}) {
