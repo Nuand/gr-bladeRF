@@ -214,11 +214,11 @@ namespace gr {
 
     std::string source_impl::set_antenna(const std::string &antenna, size_t chan)
     {
-        return antenna_.set_if_not_equal(antenna,chan,get_num_channels(),
-                                         [this, antenna, chan]
-        {
-           return device_->set_antenna(antenna,chan);
-        });
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        if (chan >= get_num_channels()) return {};
+        const auto selected = device_->set_antenna(antenna, chan);
+        bandwidth_.invalidate();
+        return selected;
     }
 
     std::string source_impl::get_antenna(size_t chan)

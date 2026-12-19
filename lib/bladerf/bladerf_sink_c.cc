@@ -676,18 +676,12 @@ std::vector<std::string> bladerf_sink_c::get_antennas(size_t chan)
 std::string bladerf_sink_c::set_antenna(const std::string &antenna,
                                         size_t chan)
 {
-  bool _was_running = _running;
-
-  if (_was_running) {
-    stop();
+  std::unique_lock<std::recursive_mutex> guard(d_mutex);
+  if (_running && _in_burst && antenna != get_antenna(chan)) {
+    BLADERF_THROW("Cannot change the TX antenna during a burst");
   }
-
-  bladerf_common::set_antenna(BLADERF_TX, chan, antenna);
-
-  if (_was_running) {
-    start();
-  }
-
+  auto *active = _running ? this : nullptr;
+  bladerf_common::set_antenna(BLADERF_TX, chan, antenna, active);
   return get_antenna(chan);
 }
 

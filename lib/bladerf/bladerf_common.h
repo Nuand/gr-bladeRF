@@ -283,7 +283,8 @@ protected:
 
   /* Get the list of antennas supported by a channel */
   std::vector<std::string> get_antennas(bladerf_direction dir);
-  bool set_antenna(bladerf_direction dir, size_t chan, const std::string &antenna);
+  void set_antenna(bladerf_direction dir, size_t chan, const std::string &antenna,
+                   gr::block *active);
 
   /* Set the DC offset on channel ch */
   int set_dc_offset(std::complex<double> const &offset, bladerf_channel ch);

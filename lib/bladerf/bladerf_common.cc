@@ -1457,36 +1457,42 @@ std::vector<std::string> bladerf_common::get_antennas(bladerf_direction dir)
   return antennas;
 }
 
-bool bladerf_common::set_antenna(bladerf_direction dir,
-                                 size_t chan,
-                                 const std::string &antenna)
+void bladerf_common::set_antenna(bladerf_direction dir, size_t chan,
+                                 const std::string &antenna, gr::block *active)
 {
-  if (!is_antenna_valid(dir, antenna)) {
+  std::lock_guard<std::recursive_mutex> guard(_chanmap_mutex);
+  const auto previous = chan2channel(dir, chan);
+  if (previous == BLADERF_CHANNEL_INVALID || !is_antenna_valid(dir, antenna)) {
     BLADERF_THROW("Invalid antenna: " + antenna);
   }
-
-  // This port's old antenna
-  bladerf_channel old_channel = chan2channel(dir, chan);
-  // This port's new antenna
-  bladerf_channel new_channel = str2channel(antenna);
-  // The new antenna's old port
-  int old_chan = _chanmap[new_channel];
-
-  if (old_channel != new_channel || old_chan != (int)chan) {
-    // Disable the old antenna, if it's not going to be used
-    if (old_chan == -1) {
-      set_channel_enable(old_channel, false);
-    }
-
-    // Swap antennas
-    _chanmap[old_channel] = old_chan;
-    _chanmap[new_channel] = chan;
-
-    // Enable the new antenna
-    set_channel_enable(new_channel, true);
+  const auto requested = str2channel(antenna);
+  if (previous == requested) {
+    return;
   }
 
-  return true;
+  const auto old_map = _chanmap;
+  const auto old_enables = _enables;
+  _switching_antenna = active != nullptr;
+  const bool stopped = !active || active->stop();
+  if (stopped) {
+    const auto other = _chanmap[requested];
+    _chanmap[previous] = other;
+    _chanmap[requested] = chan;
+    set_channel_enable(previous, other != -1);
+    set_channel_enable(requested, true);
+    if (!active || active->start()) {
+      _switching_antenna = false;
+      return;
+    }
+    _chanmap = old_map;
+    _enables = old_enables;
+  }
+  _switching_antenna = false;
+  if (!active->start()) {
+    release_format();
+    BLADERF_THROW("Failed to restore stream after antenna switch");
+  }
+  BLADERF_THROW("Failed to switch antenna to " + antenna);
 }
 
 int bladerf_common::set_dc_offset(std::complex<double> const &offset,

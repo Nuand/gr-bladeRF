@@ -21,7 +21,6 @@ namespace gr {
         std::map<size_t, double> gain_targets_;
         channel_store<double> if_gain_;
         channel_store<double> bb_gain_;
-        channel_store<std::string> antenna_;
         channel_store<double> bandwidth_;
 
      public:

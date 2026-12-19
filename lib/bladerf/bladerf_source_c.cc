@@ -439,18 +439,9 @@ std::vector<std::string> bladerf_source_c::get_antennas(size_t chan)
 std::string bladerf_source_c::set_antenna(const std::string &antenna,
                                           size_t chan)
 {
-  bool _was_running = _running;
-
-  if (_was_running) {
-    stop();
-  }
-
-  bladerf_common::set_antenna(BLADERF_RX, chan, antenna);
-
-  if (_was_running) {
-    start();
-  }
-
+  std::unique_lock<std::recursive_mutex> guard(d_mutex);
+  auto *active = _running ? this : nullptr;
+  bladerf_common::set_antenna(BLADERF_RX, chan, antenna, active);
   return get_antenna(chan);
 }
 
