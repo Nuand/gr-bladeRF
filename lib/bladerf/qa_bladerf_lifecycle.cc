@@ -1090,6 +1090,106 @@ int main(int argc, char **argv) {
           failures += !sink->stop() || allocations != 0 || enabled != 0;
         }
       }
+    } else if (test == "tx-continuous") {
+      runtime_version = {2, 7, 0, "fixture"};
+      sample_pattern = true;
+      const std::vector<uint32_t> expected{
+          BLADERF_META_FLAG_TX_NOW | BLADERF_META_FLAG_TX_BURST_START,
+          0, BLADERF_META_FLAG_TX_BURST_END};
+      const std::string args = "bladerf=0,feature=default,metadata=continuous,";
+      std::vector<gr_complex> first(32, {0.25f, 0.125f}), second(32, {-0.5f, 0.375f});
+      gr_vector_void_star out;
+      for (const std::string format : {"8bit", "16bit"}) {
+        for (unsigned channels : {1u, 2u}) {
+          auto sink = make_bladerf_sink_c(args + "sample_format=" + format +
+                                          ",numchan=" + std::to_string(channels));
+          gr_vector_const_void_star in{first.data(), second.data()};
+          in.resize(channels);
+          if (channels == 1) sink->set_antenna("TX2");
+          for (int run = 0; run < 2; ++run) {
+            tx_flags.clear();
+            transmitted_samples = 0;
+            failures += !sink->start();
+            const auto meta = format == "8bit" ? BLADERF_FORMAT_SC8_Q7_META : BLADERF_FORMAT_SC16_Q11_META;
+            failures += configured_format != meta;
+            failures += sink->work(32, in, out) != 32 || sink->work(7, in, out) != 7;
+            failures += !sink->stop() || !sink->stop();
+            failures += tx_flags != expected || transmitted_samples != channels * 39;
+            failures += sample_errors != 0 || enabled != 0;
+          }
+          tx_flags.clear();
+          failures += !sink->start() || !sink->stop() || !tx_flags.empty();
+          failures += !sink->start();
+          transmit_status = BLADERF_ERR_IO;
+          failures += sink->work(32, in, out) != gr::block::WORK_DONE;
+          transmit_status = 0;
+          failures += !sink->stop() || tx_flags.size() != 1;
+        }
+      }
+      const auto single = args + "sample_format=8bit,numchan=1";
+      {
+        tx_flags.clear();
+        transmitted_samples = 0;
+        auto tb = gr::make_top_block("continuous metadata CW");
+        auto input = gr::blocks::vector_source_c::make(
+            std::vector<gr_complex>(9001, first.front()), false);
+        auto sink = make_bladerf_sink_c(single);
+        sink->set_antenna("TX2");
+        measure_drain = true;
+        failures += sink->set_sample_rate(1e6) != 1e6 || sink->set_bandwidth(1e6) != 1e6;
+        tb->connect(input, 0, sink, 0);
+        tb->run();
+        failures += transmitted_samples != 9001 || sample_errors || enabled || tx_truncated;
+        failures += tagged_pending != 0 || drain_rate != 1000000;
+        measure_drain = false;
+        failures += tx_flags.size() < 4 || tx_flags.front() != expected.front() ||
+                    tx_flags.back() != expected.back();
+      }
+      gr_vector_const_void_star in{first.data()};
+      {
+        auto sink = make_bladerf_sink_c(single);
+        sink->set_antenna("TX2");
+        tx_flags.clear();
+        failures += sink->set_sample_rate(2e6) != 2e6 || !sink->start();
+        failures += sink->work(32, in, out) != 32;
+        failures += sink->set_sample_rate(1e6) != 1e6 || sink->set_bandwidth(1e6) != 1e6;
+        failures += sink->work(32, in, out) != 32 || !sink->stop();
+        failures += tx_flags != expected;
+      }
+      {
+        auto sink = make_bladerf_sink_c(single);
+        failures += !sink->start() || sink->work(32, in, out) != 32;
+        transmit_status = BLADERF_ERR_IO;
+        failures += sink->stop() || enabled;
+        transmit_status = 0;
+      }
+      tx_flags.clear();
+      auto gated = make_bladerf_sink_c(single + ",trigger0=True,trigger_role0=slave,trigger_signal0=MINI_EXP_1");
+      failures += !gated->start() || gated->work(32, in, out) != 32;
+      failures += !gated->stop() || tx_flags.size() != 1 || slave_released || armed || enabled;
+      gated.reset();
+      gated = make_bladerf_sink_c(args + "sample_format=16bit,numchan=1,buflen=4096,"
+                                         "trigger0=True,trigger_role0=slave,trigger_signal0=MINI_EXP_1");
+      first.resize(4096, first.front());
+      in[0] = first.data();
+      tx_flags.clear();
+      slave_fired = measure_drain = true;
+      failures += !gated->start() || gated->work(4096, in, out) != 4096;
+      failures += tagged_pending != 8;
+      trigger_query_status = BLADERF_ERR_IO;
+      failures += !gated->stop() || armed || enabled || tx_truncated;
+      failures += tx_flags.size() != 2 || tx_flags.back() != expected.back();
+      failures += tagged_pending != 0;
+      if (tagged_pending) std::cerr << "lost fired slave TX tail: " << tagged_pending << std::endl;
+      trigger_query_status = 0;
+      tx_flags.clear();
+      failures += !gated->start() || gated->work(4096, in, out) != 4096;
+      failures += tagged_pending != 8;
+      reject_disarm = true;
+      failures += gated->stop() || !armed || enabled || tx_truncated;
+      failures += tx_flags.size() != 2 || tx_flags.back() != expected.back() || tagged_pending;
+      reject_disarm = false;
+      failures += !gated->stop() || armed || enabled;
     } else if (test == "tx-metadata") {
       runtime_version = {2, 7, 0, "fixture"};
       sample_pattern = true;
@@ -2416,6 +2516,113 @@ int main(int argc, char **argv) {
         failures += first->start();
         trigger_init_status = 0;
         failures += !first->start() || !first->stop() || driving;
+      }
+    } else if (test == "trigger-switch" || test == "tx-trigger-switch") {
+      const std::string args = "bladerf=0,numchan=1,feature=default,"
+          "trigger0=True,trigger_role0=slave,trigger_signal0=MINI_EXP_1";
+      const bool tx = test == "tx-trigger-switch";
+      std::shared_ptr<gr::sync_block> block;
+      if (tx) block = make_bladerf_sink_c(args);
+      else block = make_bladerf_source_c(args);
+      if (!block->start() || !armed) return 1;
+      std::array<gr_complex, 8> samples{};
+      gr_vector_const_void_star inputs{samples.data()};
+      gr_vector_void_star outputs{samples.data()};
+      wait_for_trigger = true;
+      int frames = 0;
+      std::thread worker([&] { frames = block->work(8, inputs, outputs); });
+      while (!stream_calls) std::this_thread::yield();
+      if (tx) {
+        failures += std::static_pointer_cast<bladerf_sink_c>(block)->set_antenna("TX2", 0) != "TX2";
+      } else {
+        failures += std::static_pointer_cast<bladerf_source_c>(block)->set_antenna("RX2", 0) != "RX2";
+      }
+      worker.join();
+      failures += frames != 8 || arm_calls != 2 || disarm_calls != 1 || !armed;
+      wait_for_trigger = false;
+      failures += block->work(8, inputs, outputs) != 8 || !block->stop();
+      if (tx) {
+        std::vector<gr_complex> payload(4096, gr_complex(0.25f, 0));
+        inputs[0] = payload.data();
+        for (int status : {0, BLADERF_ERR_IO}) {
+          trigger_query_status = status;
+          failures += !block->start() || block->work(4096, inputs, outputs) != 4096;
+          failures += !block->stop() || armed || enabled || slave_released;
+        }
+        trigger_query_status = 0;
+        failures += !block->start() || block->work(4096, inputs, outputs) != 4096;
+        reject_tx_disable = true;
+        failures += block->stop() || !armed || slave_released;
+        reject_tx_disable = false;
+        failures += !block->stop() || armed || enabled || slave_released;
+        slave_fired = true;
+        measure_drain = true;
+        failures += !block->start();
+        for (int i = 0; i < 4; ++i) failures += block->work(4096, inputs, outputs) != 4096;
+        trigger_query_status = BLADERF_ERR_IO;
+        failures += !block->stop() || armed || enabled || tx_truncated;
+        if (tx_truncated) std::cerr << "lost confirmed TX on trigger query failure" << std::endl;
+        trigger_query_status = 0;
+        block.reset();
+        slave_fired = false;
+        block = make_bladerf_sink_c(args + ",buffers=2,transfers=1,buflen=4096");
+        failures += !block->start();
+        for (int i = 0; i < 4; ++i) failures += block->work(4096, inputs, outputs) != 4096;
+        slave_fired = true;
+        tx_delivery = std::chrono::steady_clock::now() + std::chrono::microseconds(4 * 4096);
+        failures += !block->stop() || armed || enabled;
+        if (tx_truncated) std::cerr << "muted device queue after trigger" << std::endl;
+        failures += tx_truncated;
+        block.reset();
+        slave_fired = false;
+        tx_delivery = {};
+        auto switching = make_bladerf_sink_c(args);
+        if (!switching->start()) return 1;
+        pause_rate_transfer = true;
+        auto sending = std::async(std::launch::async, [&] {
+          return switching->work(4096, inputs, outputs);
+        });
+        transfer_admitted.get_future().wait();
+        signal_query = true;
+        auto change = std::async(std::launch::async, [&] {
+          return switching->set_antenna("TX2", 0);
+        });
+        queried.get_future().wait();
+        slave_fired = true;
+        resume_rate_transfer.set_value();
+        failures += sending.get() != 4096;
+        failures += change.get() != "TX2" || !switching->stop() || armed || enabled;
+        if (tx_truncated) std::cerr << "truncated TX fired during antenna switch" << std::endl;
+        failures += tx_truncated || slave_released;
+        switching.reset();
+        pause_rate_transfer = false;
+        block = make_bladerf_sink_c(args);
+        failures += !block->start() || block->work(4096, inputs, outputs) != 4096;
+        slave_fired = false;
+        tx_delivery = {};
+        await_stop = true;
+        failures += !block->stop() || armed || enabled || slave_released;
+        if (!await_stop) std::cerr << "drained TX after the external gate closed" << std::endl;
+        failures += !await_stop;
+        await_stop = false;
+        block.reset();
+        measure_drain = false;
+        wait_for_trigger = true;
+        for (const auto *metadata : {"", ",metadata=continuous"}) {
+          tx1_samples = tx2_samples = stream_calls = 0;
+          auto tb = gr::make_top_block("switch while slave TX is gated");
+          auto sink = make_bladerf_sink_c(args + metadata);
+          payload.resize(16384);
+          auto input = gr::blocks::vector_source_c::make(payload);
+          tb->connect(input, 0, sink, 0);
+          tb->start();
+          while (!stream_calls) std::this_thread::yield();
+          failures += sink->set_antenna("TX2", 0) != "TX2";
+          tb->wait();
+          std::cout << metadata << " gated TX1 " << tx1_samples << " TX2 " << tx2_samples << std::endl;
+          failures += !tx1_samples || !tx2_samples || tx1_samples + tx2_samples != payload.size();
+          failures += slave_released || enabled || armed;
+        }
       }
     } else if (test == "trigger-layout") {
       for (bool tx : {false, true}) {
