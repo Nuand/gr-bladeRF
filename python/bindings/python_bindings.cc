@@ -11,6 +11,7 @@
 #include <pybind11/stl.h>
 #include <pybind11/stl_bind.h>
 #include <bladeRF/ranges.h>
+#include <cmath>
 
 PYBIND11_MAKE_OPAQUE(std::vector<gr::bladeRF::range_t>);
 
@@ -73,7 +74,19 @@ PYBIND11_MODULE(bladeRF_python, m)
         .def("step", &meta_range_t::step)
         .def("clip", &meta_range_t::clip,
              py::arg("value"), py::arg("clip_step") = false)
-        .def("values", &meta_range_t::values)
+        .def("values", [](const meta_range_t &ranges, size_t max_values) {
+            const char *error = "Range exceeds max_values. Inspect start, stop and step instead.";
+            double count = 0;
+            for (const auto &r : ranges) {
+                if (r.start() == r.stop()) count += 1;
+                else if (!r.step()) count += 2;
+                else count += 1 + std::floor((r.stop() - r.start()) / r.step());
+                if (!(count <= max_values)) throw py::value_error(error);
+            }
+            auto values = ranges.values();
+            if (values.size() > max_values) throw py::value_error(error);
+            return values;
+        }, py::arg("max_values") = 1000000)
         .def("to_pp_string", &meta_range_t::to_pp_string)
         .def("__str__", &meta_range_t::to_pp_string);
 

@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <boost/math/special_functions/round.hpp>
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 
 using namespace gr::bladeRF;
@@ -48,6 +49,9 @@ range_t::range_t(
 {
     if (stop < start){
         throw std::runtime_error("cannot make range where stop < start");
+    }
+    if (step < 0){
+        throw std::runtime_error("range step must not be negative");
     }
 }
 
@@ -142,13 +146,22 @@ double meta_range_t::clip(double value, bool clip_step) const{
             return (std::abs(value - r.start()) < std::abs(value - last_stop))?
                 r.start() : last_stop;
         }
-        //in this range, clip here
-        if (value <= r.stop()){
-            if (! clip_step || r.step() == 0) return value;
-            return boost::math::round((value - r.start())/r.step())*r.step() + r.start();
-        }
-        //continue on to the next range
         last_stop = r.stop();
+        if (clip_step && r.step() > 0) {
+            const double ticks = boost::math::round((std::min(value, r.stop()) - r.start()) / r.step());
+            last_stop = r.start() + ticks * r.step();
+            if (last_stop > r.stop() &&
+                (std::nextafter(last_stop, r.stop()) <= r.stop() ||
+                 std::nextafter(ticks * r.step(), 0.0) <= r.stop() - r.start()))
+                last_stop = r.stop();
+            if (last_stop > r.stop()) {
+                last_stop = r.start() + (ticks - 1) * r.step();
+                continue;
+            }
+            if (value <= last_stop) return last_stop;
+        } else if (value <= r.stop()) {
+            return value;
+        }
     }
     return last_stop;
 }
@@ -162,8 +175,19 @@ std::vector<double> meta_range_t::values() const {
                 values.push_back( r.start() );
                 values.push_back( r.stop() );
             } else {
-                for ( double val = r.start(); val <= r.stop(); val += r.step() ) {
+                size_t tick = 0;
+                for ( double val = r.start(); val <= r.stop(); ) {
                     values.push_back( val );
+                    if ( val == r.stop() ) break;
+                    const double offset = ++tick * r.step();
+                    double next = r.start() + offset;
+                    if (next > r.stop() && (std::nextafter(next, r.stop()) <= r.stop() ||
+                                           std::nextafter(offset, 0.0) <= r.stop() - r.start()))
+                        next = r.stop();
+                    if ( !(next > val) ) {
+                        throw std::runtime_error("range step does not advance the value");
+                    }
+                    val = next;
                 }
             }
         } else {
