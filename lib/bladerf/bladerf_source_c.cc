@@ -122,7 +122,8 @@ bladerf_source_c::bladerf_source_c(const std::string &args) :
   int const alignment_multiple = volk_get_alignment() / sizeof(gr_complex);
   set_alignment(std::max(1,alignment_multiple));
   set_max_noutput_items(_samples_per_buffer);
-  set_output_multiple(get_num_channels());
+  const auto multiple = _packed_pairs ? 2 : get_num_channels();
+  set_output_multiple(multiple);
 
   /* Set channel layout */
   _layout = (get_num_channels() > 1) ? BLADERF_RX_X2 : BLADERF_RX_X1;
@@ -255,11 +256,16 @@ int bladerf_source_c::work(int noutput_items,
 
   // if we aren't running, nothing to do here
   if (!_running) {
-    return 0;
+    return WORK_DONE;
+  }
+  if (_packed_pairs) {
+    noutput_items -= noutput_items % 2;
+    if (!noutput_items) return 0;
   }
 
   // set up metadata
-  if (BLADERF_FORMAT_SC16_Q11_META == _format) {
+  if (BLADERF_FORMAT_SC16_Q11_META == _format ||
+      BLADERF_FORMAT_SC8_Q7_META == _format) {
     memset(&meta, 0, sizeof(meta));
     meta.flags = BLADERF_META_FLAG_RX_NOW;
     meta_ptr = &meta;
@@ -268,17 +274,28 @@ int bladerf_source_c::work(int noutput_items,
   // grab samples into temp buffer
   status = bladerf_sync_rx(_dev.get(), static_cast<void *>(_16icbuf),
                            noutput_items, meta_ptr, _stream_timeout);
+  if (meta_ptr && (status == 0 || status == BLADERF_ERR_TIMEOUT)) {
+    if (meta.actual_count > static_cast<unsigned>(noutput_items) || meta.actual_count % nstreams)
+      status = BLADERF_ERR_INVAL;
+    else if (meta.actual_count)
+      status = 0;
+  }
   if (status != 0) {
     BLADERF_WARNING(boost::str(boost::format("bladerf_sync_rx error: %s")
                     % bladerf_strerror(status)));
     ++_failures;
 
-    if (_failures >= MAX_CONSECUTIVE_FAILURES) {
+    if (status == BLADERF_ERR_NODEV || _failures >= MAX_CONSECUTIVE_FAILURES) {
       BLADERF_WARNING("Consecutive error limit hit. Shutting down.");
       return WORK_DONE;
     }
+    return 0;
   } else {
     _failures = 0;
+  }
+
+  if (meta_ptr != NULL) {
+    noutput_items = meta.actual_count;
   }
 
   // convert from int16_t to float
@@ -295,13 +312,11 @@ int bladerf_source_c::work(int noutput_items,
   gr_complex **out = reinterpret_cast<gr_complex **>(&output_items[0]);
 
   if (nstreams > 1) {
-    // we need to deinterleave the multiplex as we copy
-    gr_complex const *deint_in = _32fcbuf;
-
-    for (size_t i = 0; i < (noutput_items/nstreams); ++i) {
-      for (size_t n = 0; n < nstreams; ++n) {
-        memcpy(out[n]++, deint_in++, sizeof(gr_complex));
-      }
+    auto *rx1 = out[_chanmap.at(BLADERF_CHANNEL_RX(0))];
+    auto *rx2 = out[_chanmap.at(BLADERF_CHANNEL_RX(1))];
+    for (size_t i = 0; i < noutput_items / nstreams; ++i) {
+      rx1[i] = _32fcbuf[2 * i];
+      rx2[i] = _32fcbuf[2 * i + 1];
     }
   } else {
     // no deinterleaving to do: simply copy everything
