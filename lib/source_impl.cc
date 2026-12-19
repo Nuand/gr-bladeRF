@@ -51,8 +51,9 @@ namespace gr {
   #endif
 
         }
-        msg_connect(self(), pmt::mp("pmic_in"), device_, pmt::mp("pmic_in"));
-        msg_connect(device_, pmt::mp("pmic_out"), self(), pmt::mp("pmic_out"));
+        const gr::basic_block_sptr non_owning_self(gr::basic_block_sptr{}, this);
+        msg_connect(non_owning_self, pmt::mp("pmic_in"), device_, pmt::mp("pmic_in"));
+        msg_connect(device_, pmt::mp("pmic_out"), non_owning_self, pmt::mp("pmic_out"));
      }
 
     source_impl::~source_impl()
