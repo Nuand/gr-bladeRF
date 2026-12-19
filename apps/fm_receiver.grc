@@ -242,6 +242,7 @@ blocks:
     ref_clk: 10e6
     sample_rate: samp_rate
     sampling: external
+    show_pmic: 'True'
     smb: 10e6
     tamer: internal
     trigger0: 'False'

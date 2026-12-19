@@ -12,3 +12,7 @@ GR_PYTHON_INSTALL(
     PROGRAMS
     DESTINATION bin
 )
+
+if(ENABLE_PYTHON)
+    install(FILES bladerf_cross_loopback.grc DESTINATION ${GR_DATA_DIR}/gnuradio/examples/bladeRF)
+endif()

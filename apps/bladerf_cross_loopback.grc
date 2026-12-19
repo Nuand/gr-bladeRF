@@ -1,0 +1,269 @@
+# Copyright 2026 Nuand LLC.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+options:
+  parameters:
+    id: bladerf_cross_loopback
+    title: bladeRF Two-Radio Cross-Loopback
+    description: Compare two CW tones over separate cabled TX and RX paths.
+    generate_options: qt_gui
+    hier_block_src_path: '.:'
+    output_language: python
+    catch_exceptions: 'True'
+  states: {coordinate: [16, 16], rotation: 0, state: enabled}
+
+blocks:
+- name: wiring
+  id: note
+  parameters:
+    note: Connect radio 0 TX1 to radio 1 RX1 and TX2 to RX2 through attenuators before pressing Play.
+  states: {coordinate: [224, 16], rotation: 0, state: enabled}
+
+- name: samp_rate
+  id: variable_qtgui_range
+  parameters:
+    label: Sample rate (S/s)
+    gui_hint: 0,0,1,2
+    rangeType: float
+    start: 2e6
+    stop: 30e6
+    step: 1e6
+    value: 20e6
+    widget: counter_slider
+  states: {coordinate: [16, 128], rotation: 0, state: enabled}
+
+- name: freq
+  id: variable_qtgui_range
+  parameters:
+    label: Center frequency (Hz)
+    gui_hint: 0,2,1,2
+    rangeType: float
+    start: 70e6
+    stop: 6e9
+    step: 1e6
+    value: 915e6
+    widget: counter_slider
+  states: {coordinate: [232, 128], rotation: 0, state: enabled}
+
+- name: cw_amp
+  id: variable_qtgui_range
+  parameters:
+    label: TX amplitude
+    gui_hint: 1,0,1,2
+    rangeType: float
+    start: '0'
+    stop: '0.25'
+    step: '0.01'
+    value: '0.10'
+    widget: counter_slider
+  states: {coordinate: [448, 128], rotation: 0, state: enabled}
+
+- name: bandwidth
+  id: variable_qtgui_range
+  parameters:
+    label: Bandwidth (Hz)
+    gui_hint: 1,2,1,2
+    rangeType: float
+    start: 2e6
+    stop: 30e6
+    step: 1e6
+    value: samp_rate
+    widget: counter_slider
+  states: {coordinate: [664, 128], rotation: 0, state: enabled}
+
+- name: tx1_cw
+  id: variable_qtgui_range
+  parameters:
+    label: TX1 offset (%)
+    gui_hint: 2,0
+    rangeType: float
+    start: '-45'
+    stop: '45'
+    step: '1'
+    value: '10'
+    widget: counter_slider
+  states: {coordinate: [880, 128], rotation: 0, state: enabled}
+
+- name: tx1_gain
+  id: variable_qtgui_range
+  parameters:
+    label: TX1 gain (dB)
+    gui_hint: 2,1
+    rangeType: float
+    start: '-23'
+    stop: '0'
+    step: '1'
+    value: '-23'
+    widget: counter_slider
+  states: {coordinate: [16, 256], rotation: 0, state: enabled}
+
+- name: rx1_gain
+  id: variable_qtgui_range
+  parameters:
+    label: RX1 gain (dB)
+    gui_hint: 2,2,1,2
+    rangeType: float
+    start: '-10'
+    stop: '60'
+    step: '1'
+    value: '0'
+    widget: counter_slider
+  states: {coordinate: [232, 256], rotation: 0, state: enabled}
+
+- name: tx2_cw
+  id: variable_qtgui_range
+  parameters:
+    label: TX2 offset (%)
+    gui_hint: 3,0
+    rangeType: float
+    start: '-45'
+    stop: '45'
+    step: '1'
+    value: '-10'
+    widget: counter_slider
+  states: {coordinate: [448, 256], rotation: 0, state: enabled}
+
+- name: tx2_gain
+  id: variable_qtgui_range
+  parameters:
+    label: TX2 gain (dB)
+    gui_hint: 3,1
+    rangeType: float
+    start: '-23'
+    stop: '0'
+    step: '1'
+    value: '-23'
+    widget: counter_slider
+  states: {coordinate: [664, 256], rotation: 0, state: enabled}
+
+- name: rx2_gain
+  id: variable_qtgui_range
+  parameters:
+    label: RX2 gain (dB)
+    gui_hint: 3,2,1,2
+    rangeType: float
+    start: '-10'
+    stop: '60'
+    step: '1'
+    value: '0'
+    widget: counter_slider
+  states: {coordinate: [880, 256], rotation: 0, state: enabled}
+
+- name: analog_sig_source_x_0
+  id: analog_sig_source_x
+  parameters:
+    type: complex
+    waveform: analog.GR_COS_WAVE
+    samp_rate: samp_rate
+    amp: cw_amp
+    freq: tx1_cw * min(samp_rate, bandwidth) / 100
+  states: {coordinate: [16, 464], rotation: 0, state: enabled}
+
+- name: analog_sig_source_x_0_0
+  id: analog_sig_source_x
+  parameters:
+    type: complex
+    waveform: analog.GR_COS_WAVE
+    samp_rate: samp_rate
+    amp: cw_amp
+    freq: tx2_cw * min(samp_rate, bandwidth) / 100
+  states: {coordinate: [16, 624], rotation: 0, state: enabled}
+
+- name: bladeRF_sink_0
+  id: bladeRF_sink
+  parameters:
+    device_id: '0'
+    nchan: '2'
+    fpga_reload: 'False'
+    in_clk: ONBOARD
+    out_clk: 'False'
+    verbosity: warning
+    sample_format: 16bit
+    metadata: 'False'
+    sample_rate: samp_rate
+    freq: freq
+    bw: bandwidth
+    gain0: tx1_gain
+    gain1: tx2_gain
+    buflen: '8192'
+    buffers: '128'
+  states: {coordinate: [320, 448], rotation: 0, state: enabled}
+
+- name: bladeRF_source_0
+  id: bladeRF_source
+  parameters:
+    device_id: '1'
+    nchan: '2'
+    fpga_reload: 'False'
+    in_clk: ONBOARD
+    out_clk: 'False'
+    verbosity: warning
+    sample_format: 16bit
+    metadata: 'True'
+    sample_rate: samp_rate
+    freq: freq
+    bw: bandwidth
+    gain0: rx1_gain
+    gain1: rx2_gain
+    buflen: '8192'
+    buffers: '128'
+  states: {coordinate: [608, 448], rotation: 0, state: enabled}
+
+- name: qtgui_freq_sink_x_0
+  id: qtgui_freq_sink_x
+  parameters:
+    type: complex
+    nconnections: '2'
+    label1: RX1
+    label2: RX2
+    grid: 'True'
+    update_time: '0.10'
+    fc: freq
+    bw: samp_rate
+    fftsize: '2048'
+    name: RX spectrum
+    ymin: '-125'
+    ymax: '0'
+  states: {coordinate: [928, 432], rotation: 0, state: enabled}
+
+- name: qtgui_const_sink_x_0
+  id: qtgui_const_sink_x
+  parameters:
+    type: complex
+    nconnections: '2'
+    label1: RX1
+    label2: RX2
+    grid: 'True'
+    update_time: '0.10'
+    size: '2048'
+    autoscale: 'True'
+    name: RX constellation
+  states: {coordinate: [928, 600], rotation: 0, state: enabled}
+
+- name: fosphor_qt_sink_c_0_1
+  id: fosphor_qt_sink_c
+  parameters:
+    freq_center: freq
+    freq_span: samp_rate
+  states: {coordinate: [928, 744], rotation: 0, state: disabled}
+
+- name: fosphor_qt_sink_c_0
+  id: fosphor_qt_sink_c
+  parameters:
+    freq_center: freq
+    freq_span: samp_rate
+  states: {coordinate: [928, 848], rotation: 0, state: disabled}
+
+connections:
+- [analog_sig_source_x_0, '0', bladeRF_sink_0, '0']
+- [analog_sig_source_x_0_0, '0', bladeRF_sink_0, '1']
+- [bladeRF_source_0, '0', fosphor_qt_sink_c_0_1, '0']
+- [bladeRF_source_0, '0', qtgui_const_sink_x_0, '0']
+- [bladeRF_source_0, '0', qtgui_freq_sink_x_0, '0']
+- [bladeRF_source_0, '1', fosphor_qt_sink_c_0, '0']
+- [bladeRF_source_0, '1', qtgui_const_sink_x_0, '1']
+- [bladeRF_source_0, '1', qtgui_freq_sink_x_0, '1']
+
+metadata:
+  file_format: 1
