@@ -7,6 +7,7 @@
 #
 
 import bladeRF_python
+from unittest.mock import Mock, call
 from gnuradio import gr, gr_unittest
 # from gnuradio import blocks
 from bladeRF_python import source, range_t, meta_range_t, freq_range_t, gain_range_t
@@ -26,6 +27,88 @@ class qa_source(gr_unittest.TestCase):
     def test_missing_channel_count(self):
         with self.assertRaisesRegex(RuntimeError, "Missing nchan"):
             source()
+
+    def test_shared_clock(self):
+        from shared_clock import SharedClock
+        for block in (source, bladeRF_python.sink):
+            self.assertTrue(hasattr(block, "set_clock_output"))
+            self.assertTrue(hasattr(block, "set_clock_select"))
+        bench = Mock()
+        clock = SharedClock(bench, bench.rx, bench.tx)
+        clock.select(True)
+        clock.select(True)
+        clock.select(False)
+        self.assertEqual(bench.mock_calls, [
+            call.stop(), call.wait(), call.rx.set_clock_output(True),
+            call.tx.set_clock_select("EXTERNAL"), call.start(),
+            call.stop(), call.wait(), call.tx.set_clock_select("ONBOARD"),
+            call.rx.set_clock_output(False), call.start()])
+
+        bench.reset_mock()
+        bench.tx.set_clock_select.side_effect = [RuntimeError("input"), None]
+        with self.assertRaisesRegex(RuntimeError, "input"):
+            clock.select(True)
+        self.assertFalse(clock.shared)
+        self.assertEqual(bench.mock_calls[-3:], [
+            call.tx.set_clock_select("ONBOARD"), call.rx.set_clock_output(False), call.start()])
+
+        bench.tx.set_clock_select.side_effect = None
+        clock.select(True)
+        bench.reset_mock()
+        clock.restore()
+        self.assertEqual(bench.mock_calls, [
+            call.tx.set_clock_select("ONBOARD"), call.rx.set_clock_output(False)])
+
+        bench.start.side_effect = [RuntimeError("start"), None]
+        with self.assertRaisesRegex(RuntimeError, "start"):
+            clock.select(True)
+        self.assertFalse(clock.shared)
+        bench.reset_mock()
+        bench.tx.set_clock_select.side_effect = RuntimeError("readback")
+        with self.assertRaisesRegex(RuntimeError, "stopped"):
+            clock.select(True)
+        bench.start.assert_not_called()
+        self.assertIsNone(clock.shared)
+        with self.assertWarnsRegex(RuntimeWarning, "readback"):
+            clock.restore()
+
+    def test_clock_worker_failure(self):
+        from shared_clock import SharedClock
+        bench = Mock()
+        clock = SharedClock(bench, bench.rx, bench.tx)
+        bench.rx.stream_running = True
+        bench.tx.stream_running = False
+        with self.assertRaisesRegex(RuntimeError, "Recovery failed"):
+            clock.select(True)
+        self.assertIsNone(clock.shared)
+        self.assertEqual(bench.mock_calls[-2:], [call.stop(), call.wait()])
+
+        bench.reset_mock()
+        clock = SharedClock(bench, bench.rx, bench.tx)
+        bench.tx.set_clock_select.side_effect = lambda mode: setattr(
+            bench.tx, "stream_running", mode == "ONBOARD")
+        with self.assertRaisesRegex(RuntimeError, "start"):
+            clock.select(True)
+        self.assertFalse(clock.shared)
+        self.assertEqual(bench.mock_calls[-5:], [
+            call.stop(), call.wait(), call.tx.set_clock_select("ONBOARD"),
+            call.rx.set_clock_output(False), call.start()])
+        for block in (source, bladeRF_python.sink):
+            self.assertTrue(hasattr(block, "stream_running"))
+
+    def test_clock_disconnect(self):
+        from shared_clock import SharedClock
+        bench = Mock()
+        clock = SharedClock(bench, bench.rx, bench.tx)
+        bench.tx.set_clock_select.side_effect = RuntimeError(
+            "set_clock_select: Cannot select clock input: No devices available (-7)")
+        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+            clock.select(True)
+        self.assertIsNone(clock.shared)
+        clock.restore()
+        bench.tx.set_clock_select.assert_called_once_with("EXTERNAL")
+        bench.rx.set_clock_output.assert_called_once_with(True)
+        bench.start.assert_not_called()
 
     def test_range(self):
         single = range_t(4)
