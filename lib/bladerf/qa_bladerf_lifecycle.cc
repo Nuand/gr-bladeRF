@@ -734,7 +734,143 @@ int main(int argc, char **argv) {
   const std::string test = argv[1];
   unsigned int failures = 0;
   try {
-    if (test == "fpga-reload") {
+    if (test == "clock-init") {
+      inputs[0] = CLOCK_SELECT_EXTERNAL;
+      make_bladerf_source_c("bladerf=0,numchan=1,in_clk=auto");
+      failures += inputs[0] != CLOCK_SELECT_ONBOARD;
+      const std::string follower = "bladerf=0,numchan=1,in_clk=EXTERNAL,out_clk=False";
+      const std::string provider = "bladerf=1,numchan=1,in_clk=ONBOARD,out_clk=True";
+      {
+        auto tx = make_bladerf_sink_c(follower);
+        prepared_rx = tx.get();
+        auto rx = make_bladerf_source_c("bladerf=0,numchan=1");
+        failures += prepared_rx != nullptr || started_during_init;
+        failures += !tx->start() || inputs[0] != CLOCK_SELECT_EXTERNAL;
+        failures += !tx->stop() || inputs[0] != CLOCK_SELECT_ONBOARD;
+      }
+      {
+        auto rx = make_bladerf_source_c("bladerf=0,numchan=1,in_clk=ONBOARD");
+        clock_stuck = true;
+        try {
+          make_bladerf_sink_c(follower);
+          ++failures;
+        } catch (const std::runtime_error &) {}
+        clock_stuck = false;
+        failures += !rx->start() || inputs[0] != CLOCK_SELECT_ONBOARD;
+        failures += !rx->stop();
+
+        make_bladerf_sink_c(follower);
+        failures += !rx->start() || inputs[0] != CLOCK_SELECT_ONBOARD;
+        failures += !rx->stop();
+
+        auto tx = make_bladerf_sink_c(follower);
+        failures += !rx->start() || inputs[0] != CLOCK_SELECT_EXTERNAL;
+        tx.reset();
+        failures += !rx->stop() || inputs[0] != CLOCK_SELECT_ONBOARD;
+        failures += !rx->start() || inputs[0] != CLOCK_SELECT_ONBOARD;
+        failures += !rx->stop();
+      }
+      for (bool rx_follows : {true, false}) {
+        external_selections = 0;
+        auto rx = make_bladerf_source_c(rx_follows ? follower : provider);
+        auto tx = make_bladerf_sink_c(rx_follows ? provider : follower);
+        failures += external_selections != 0 || !outputs[1] || outputs[0];
+        failures += inputs[0] != CLOCK_SELECT_ONBOARD || inputs[1] != CLOCK_SELECT_ONBOARD;
+        gr::sync_block &block = rx_follows ? static_cast<gr::sync_block &>(*rx) : *tx;
+        failures += !block.start();
+        failures += external_selections != 1 || inputs[0] != CLOCK_SELECT_EXTERNAL;
+        failures += external_selected - output_enabled < std::chrono::milliseconds(100);
+        reject_disable = rx_follows ? BLADERF_CHANNEL_RX(0) : BLADERF_CHANNEL_TX(0);
+        failures += block.stop() || !enabled || inputs[0] != CLOCK_SELECT_EXTERNAL;
+        reject_disable = BLADERF_CHANNEL_INVALID;
+        failures += !block.stop() || inputs[0] != CLOCK_SELECT_ONBOARD;
+        failures += enabled != 0;
+        clock_stuck = true;
+        const auto before = sync_calls;
+        failures += block.start() || sync_calls != before;
+        clock_stuck = false;
+        block.stop();
+      }
+      {
+        auto rx = make_bladerf_source_c(follower);
+        clock_read_error = true;
+        failures += rx->start() || inputs[0] != CLOCK_SELECT_ONBOARD;
+        clock_read_error = false;
+        failures += !rx->start();
+        clock_stuck = true;
+        failures += rx->stop() || rx->stop();
+        clock_stuck = false;
+        failures += !rx->stop() || inputs[0] != CLOCK_SELECT_ONBOARD;
+      }
+      {
+        auto rx = make_bladerf_source_c(follower);
+        auto tx = make_bladerf_sink_c(follower);
+        external_selections = 0;
+        failures += !tx->start() || !rx->start() || external_selections != 1;
+        failures += !tx->stop() || inputs[0] != CLOCK_SELECT_EXTERNAL;
+        failures += !rx->stop() || inputs[0] != CLOCK_SELECT_ONBOARD;
+        rx->set_clock_select("ONBOARD");
+        failures += !rx->start() || inputs[0] != CLOCK_SELECT_ONBOARD;
+        failures += !rx->stop();
+      }
+      clock_stuck = true;
+      try {
+        make_bladerf_sink_c(provider);
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      clock_stuck = false;
+    } else if (test == "clock-switch") {
+      {
+        auto tb = gr::make_top_block("clock restart");
+        auto rx = gr::bladeRF::source::make("bladerf=0,numchan=1,feature=default");
+        tb->connect(rx, 0, gr::blocks::null_sink::make(sizeof(gr_complex)), 0);
+        for (bool fail : {false, true, false}) {
+          fail_channel = fail ? BLADERF_CHANNEL_RX(0) : BLADERF_CHANNEL_INVALID;
+          tb->start();
+          failures += rx->stream_running() == fail;
+          tb->stop();
+          tb->wait();
+          failures += rx->stream_running() || enabled != 0;
+        }
+      }
+      auto &clock_input = inputs[0];
+      auto &clock_output = outputs[0];
+      const std::string args = "bladerf=0,numchan=1,feature=default";
+      auto rx = gr::bladeRF::source::make(args);
+      auto tx = gr::bladeRF::sink::make(args);
+      rx->set_clock_output(true);
+      failures += !clock_output;
+      rx->set_clock_output(false);
+      tx->set_clock_select("EXTERNAL");
+      failures += clock_output || clock_input != CLOCK_SELECT_EXTERNAL;
+      tx->set_clock_select("ONBOARD");
+      failures += clock_input != CLOCK_SELECT_ONBOARD;
+      try {
+        rx->set_clock_select("invalid");
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      clock_stuck = true;
+      try {
+        tx->set_clock_output(true);
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      try {
+        tx->set_clock_select("EXTERNAL");
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      clock_stuck = false;
+      auto active = make_bladerf_source_c(args);
+      auto peer = make_bladerf_sink_c(args);
+      failures += !active->start();
+      try {
+        peer->set_clock_output(true);
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      failures += clock_output;
+      failures += !active->stop();
+      peer->set_clock_output(true);
+      failures += !clock_output;
+    } else if (test == "fpga-reload") {
       const std::string args = "bladerf=0,numchan=1,feature=default,fpga=";
       gr::bladeRF::source::make(args + "unused.rbf,fpga-reload=False");
       failures += !fpga_path.empty();

@@ -26,6 +26,7 @@
 #include <memory>
 #include <chrono>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 #include <boost/format.hpp>
@@ -124,6 +125,13 @@ public:
    ****************************************************************************/
   bladerf_common();
   ~bladerf_common();
+  void set_clock_select(const std::string &selection);
+  bool stream_running()
+  {
+    std::lock_guard<std::recursive_mutex> guard(d_mutex);
+    return _running;
+  }
+  void set_clock_output(bool enable);
 
 protected:
   bool _dual_rx = false;
@@ -195,8 +203,6 @@ protected:
 
   void init_xb200(const std::string & filter, bladerf_direction direction);
   void init_refclk(int freq);
-  void init_input_clock(const std::string & clock_selection);
-  void init_output_clock(bool enable);
   void init_dac(uint16_t dac);
 
   void set_channel_enable(bladerf_channel ch, bool enable);
@@ -364,6 +370,8 @@ private:
     bladerf_devinfo info;
     bladerf_feature feature;
     bool feature_configured = false;
+    std::set<const bladerf_common *> clock_followers;
+    bool restore_on_stop = false;
     std::weak_ptr<struct bladerf> handle;
     bladerf_trigger_map pending_disarms;
     unsigned int pending_disable = 0;
@@ -374,6 +382,9 @@ private:
   bool retry_cleanup();
   bool legacy_host_tuning();
   void check_fpga_format();
+  void require_idle_clock();
+  void apply_clock_input(bladerf_clock_select input);
+  bool set_stream_clock(bladerf_clock_select input);
   static std::list<cached_device> _devs;
   static std::map<const bladerf_common *, bladerf_direction> _streams;
 };

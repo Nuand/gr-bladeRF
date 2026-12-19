@@ -51,7 +51,7 @@ if(BUILD_TESTING AND UNIX AND NOT APPLE)
             rx-stop tx-stop rx-stop-error tx-stop-error rx-work tx-work rx-partial
             rx-scheduler-stop tx-scheduler-stop bandwidth gain-range tx-gain samples tx-metadata tx-continuous
             trigger-init trigger-master trigger-switch tx-trigger-switch rx-trigger tx-trigger tx-tag-lanes tx-tag-error tx-drain tx-rate classic-rate tx-clipping tx-spectrum antenna-map antenna-samples trigger-layout
-            feature-compatibility timeouts pmic antenna-switch tx-antenna-switch)
+            feature-compatibility timeouts pmic antenna-switch tx-antenna-switch clock-init clock-switch)
         add_test(NAME bladerf.${test} COMMAND qa_bladerf_lifecycle ${test})
         set_tests_properties(bladerf.${test} PROPERTIES TIMEOUT 10)
     endforeach()

@@ -555,11 +555,18 @@ void bladerf_common::init_bladerf1(const dict_t &dict, bladerf_direction directi
 void bladerf_common::init_bladerf2(const dict_t &dict, bladerf_direction direction)
 {
     if (dict.count("in_clk")) {
-        init_input_clock(_get(dict, "in_clk"));
+        const auto input = _get(dict, "in_clk");
+        if (input != "auto" && input != "ONBOARD" && input != "EXTERNAL") {
+            BLADERF_THROW("Expected ONBOARD or EXTERNAL");
+        }
+        std::lock_guard<std::mutex> lock(_devs_mutex);
+        require_idle_clock();
+        apply_clock_input(CLOCK_SELECT_ONBOARD);
+        if (input == "EXTERNAL") _cached->clock_followers.insert(this);
     }
 
     if (dict.count("out_clk")) {
-        init_output_clock(_get(dict, "out_clk") == "True");
+        set_clock_output(_get(dict, "out_clk") == "True");
     }
 
     size_t numchan = boost::lexical_cast<size_t>(_get(dict, "numchan"));
@@ -713,28 +720,77 @@ void bladerf_common::init_refclk(int freq)
     }
 }
 
-void bladerf_common::init_input_clock(const std::string &clock_selection)
+void bladerf_common::require_idle_clock()
 {
-    bladerf_clock_select sel;
-    if(clock_selection == "ONBOARD")
-        sel = CLOCK_SELECT_ONBOARD;
-    if(clock_selection == "EXTERNAL")
-        sel = CLOCK_SELECT_EXTERNAL;
-
-    auto status = bladerf_set_clock_select(_dev.get(),sel);
-    if (status != 0) {
-      BLADERF_WARNING("bladerf_set_clock_select: "
-                      << bladerf_strerror(status));
+  if (get_board_type() != BOARD_TYPE_BLADERF_2) {
+    BLADERF_THROW("CLKIN and CLKOUT require a bladeRF micro");
+  }
+  for (const auto &stream : _streams) {
+    if (_initializing && stream.first == this) continue;
+    if (stream.first->_dev == _dev) {
+      BLADERF_THROW("Stop all streams on the radio before changing its clock");
     }
+  }
+  if (!retry_cleanup()) {
+    BLADERF_THROW("Cannot change clocks until stream cleanup completes");
+  }
 }
 
-void bladerf_common::init_output_clock(bool enable)
+void bladerf_common::set_clock_select(const std::string &selection)
 {
-    auto status = bladerf_set_clock_output(_dev.get(), enable);
-    if (status != 0) {
-      BLADERF_WARNING("bladerf_set_clock_output: "
-                      << bladerf_strerror(status));
-    }
+  std::lock_guard<std::mutex> lock(_devs_mutex);
+  require_idle_clock();
+  if (selection != "ONBOARD" && selection != "EXTERNAL") {
+    BLADERF_THROW("Expected ONBOARD or EXTERNAL");
+  }
+  const auto input = selection == "ONBOARD" ? CLOCK_SELECT_ONBOARD : CLOCK_SELECT_EXTERNAL;
+  apply_clock_input(input);
+  _cached->clock_followers.clear();
+  _cached->restore_on_stop = false;
+}
+
+void bladerf_common::apply_clock_input(bladerf_clock_select input)
+{
+  auto status = bladerf_set_clock_select(_dev.get(), input);
+  if (status) BLADERF_THROW_STATUS(status, "Cannot select clock input");
+  if (input == CLOCK_SELECT_EXTERNAL) _cached->restore_on_stop = true;
+  bladerf_clock_select actual;
+  status = bladerf_get_clock_select(_dev.get(), &actual);
+  if (status) BLADERF_THROW_STATUS(status, "Cannot read clock input");
+  if (actual != input) BLADERF_THROW("Clock input readback mismatch");
+  if (input == CLOCK_SELECT_ONBOARD) _cached->restore_on_stop = false;
+}
+
+void bladerf_common::set_clock_output(bool enable)
+{
+  std::unique_lock<std::mutex> lock(_devs_mutex);
+  require_idle_clock();
+  auto status = bladerf_set_clock_output(_dev.get(), enable);
+  if (status) BLADERF_THROW_STATUS(status, "Cannot set CLKOUT");
+  bool actual;
+  status = bladerf_get_clock_output(_dev.get(), &actual);
+  if (status) BLADERF_THROW_STATUS(status, "Cannot read CLKOUT");
+  if (actual != enable) BLADERF_THROW("CLKOUT readback mismatch");
+  lock.unlock();
+  if (enable) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+}
+
+bool bladerf_common::set_stream_clock(bladerf_clock_select input)
+{
+  if (_initializing) return true;
+  if (input == CLOCK_SELECT_EXTERNAL && _cached->clock_followers.empty()) return true;
+  if (input == CLOCK_SELECT_ONBOARD && !_cached->restore_on_stop) return true;
+  if (_cached->pending_disable) return false;
+  for (const auto &stream : _streams) {
+    if (stream.first->_dev == _dev && !stream.first->_initializing) return true;
+  }
+  try {
+    apply_clock_input(input);
+    return true;
+  } catch (const std::runtime_error &error) {
+    BLADERF_WARNING(error.what());
+    return false;
+  }
 }
 
 void bladerf_common::init_dac(uint16_t dac)
@@ -1693,6 +1749,8 @@ bladerf_common::~bladerf_common()
 {
   _switching_antenna = false;
   release_format();
+  std::lock_guard<std::mutex> lock(_devs_mutex);
+  if (_cached) _cached->clock_followers.erase(this);
 }
 
 void bladerf_common::check_fpga_format()
@@ -1759,6 +1817,10 @@ bool bladerf_common::reserve_format(bladerf_direction direction)
       return false;
     }
   }
+  if (!set_stream_clock(CLOCK_SELECT_EXTERNAL)) {
+    set_stream_clock(CLOCK_SELECT_ONBOARD);
+    return false;
+  }
   _streams[this] = direction;
   return true;
 }
@@ -1806,8 +1868,9 @@ bool bladerf_common::release_format(bool retry)
 {
   if (_switching_antenna) return true;
   std::lock_guard<std::mutex> lock(_devs_mutex);
-  _streams.erase(this);
-  return !retry || retry_cleanup();
+  const bool reserved = _streams.erase(this);
+  if (retry && !retry_cleanup()) return false;
+  return (!reserved && !retry) || set_stream_clock(CLOCK_SELECT_ONBOARD);
 }
 
 void bladerf_common::close(void *dev)

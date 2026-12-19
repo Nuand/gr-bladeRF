@@ -109,7 +109,11 @@ namespace gr {
 
       gr::bladeRF::freq_range_t get_bandwidth_range( size_t chan = 0 ) override;
 
-      // Where all the action really happens
+      void set_clock_select(const std::string &selection) override
+      { device_->set_clock_select(selection); }
+      bool stream_running() override { return device_->stream_running(); }
+      void set_clock_output(bool enable) override
+      { device_->set_clock_output(enable); }
    };
 
  } // namespace bladeRF

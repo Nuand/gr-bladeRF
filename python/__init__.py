@@ -20,5 +20,4 @@ try:
 except ModuleNotFoundError:
     pass
 
-# import any pure python here
-#
+from .shared_clock import SharedClock

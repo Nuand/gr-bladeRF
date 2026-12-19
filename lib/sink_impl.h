@@ -93,6 +93,11 @@ namespace gr {
       std::string get_clock_source(const size_t mboard) override;
 
       std::vector<std::string> get_clock_sources(const size_t mboard) override;
+      void set_clock_select(const std::string &selection) override
+      { device_->set_clock_select(selection); }
+      bool stream_running() override { return device_->stream_running(); }
+      void set_clock_output(bool enable) override
+      { device_->set_clock_output(enable); }
     };
 
   } // namespace bladeRF

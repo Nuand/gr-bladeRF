@@ -276,6 +276,12 @@ namespace gr {
        */
       virtual std::vector<std::string> get_clock_sources(const size_t mboard) = 0;
 
+      //! Select ONBOARD or EXTERNAL (38.4 MHz CLKIN) with streams stopped.
+      virtual void set_clock_select(const std::string &selection) = 0;
+      //! Enable or disable 38.4 MHz CLKOUT with streams stopped.
+      virtual void set_clock_output(bool enable) = 0;
+      /// True while the scheduler has successfully started the radio stream.
+      virtual bool stream_running() = 0;
     };
 
   } // namespace bladeRF
