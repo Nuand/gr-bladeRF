@@ -105,34 +105,11 @@ Run gnuradio
     gnuradio-companion
 
     
-   ### 4. Build and install gr-iqbal, gr-osmosdr, gr-bladeRF
+   ### 4. Build and install gr-bladeRF
 
 Make directory for source
 
     mkdir ~/gr
-
-###### gr-iqbal
-
-    cd ~/gr
-    git clone git://git.osmocom.org/gr-iqbal
-    cd gr-iqbal
-    git submodule update --init --recursive
-    mkdir build && cd build
-    cmake ..
-    make -j$(nproc) 
-    sudo make install && sudo ldconfig
-
-
-###### gr-osmosdr
-
-    cd ~/gr
-    git clone https://github.com/Nuand/gr-osmosdr -b dev-gr-3.9
-    cd gr-osmosdr
-    mkdir build && cd build
-    cmake ..
-    make -j$(nproc)
-    sudo make install && sudo ldconfig
-    
 
 ###### gr-bladeRF
 
