@@ -1124,6 +1124,7 @@ int main(int argc, char **argv) {
     } else if (test == "tx-tag-lanes") {
       runtime_version = {2, 7, 0, "fixture"};
       capture_tagged = true;
+      pause_tagged = true;
       for (const char *format : {"16bit", "8bit"}) {
         captured_samples.clear();
         burst_starts = burst_ends = 0;
@@ -1156,9 +1157,26 @@ int main(int argc, char **argv) {
           auto input = gr::blocks::vector_source_c::make(frames, false, 1, tags);
           tb->connect(input, 0, sink, lane);
         }
+        switch_sink = sink.get();
+        refused_switch = false;
         sink->set_max_noutput_items(2);
         tb->start();
+        if (std::string(format) == "16bit") {
+          tagged_started.get_future().wait();
+          auto gain = std::async(std::launch::async, [&] {
+            return sink->set_sample_rate(61440000) == 61440000 &&
+                   sink->set_gain(10, 0) == 10 && sink->get_gain("dsa", 0) == -56 &&
+                   sink->set_gain(-50, "dsa", 0) == -50;
+          });
+          const auto ready = gain.wait_for(std::chrono::milliseconds(200));
+          resume_tagged.set_value();
+          if (!gain.get() || ready != std::future_status::ready) {
+            std::cerr << "rate or gain control blocked behind tagged TX" << std::endl;
+            ++failures;
+          }
+        }
         tb->wait();
+        failures += !refused_switch || switch_sink || sink->get_antenna() != "TX1";
         const int scale = configured_format == BLADERF_FORMAT_SC8_Q7_META ? 4 : 64;
         std::vector<int16_t> expected;
         for (int value : {0, 1, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15}) {
@@ -1735,6 +1753,175 @@ int main(int argc, char **argv) {
         }
         failures += opens != closes || enabled != 0;
       }
+    } else if (test == "antenna-samples") {
+      const std::string args = "bladerf=0,numchan=2,feature=default,sample_format=16bit";
+      auto source = make_bladerf_source_c(args);
+      auto sink = make_bladerf_sink_c(args);
+      capture_samples = true;
+      for (bool swap : {true, false}) {
+        source->set_antenna(swap ? "RX2" : "RX1", 0);
+        sink->set_antenna(swap ? "TX2" : "TX1", 0);
+        std::array<gr_complex, 2> rx{};
+        gr_vector_const_void_star inputs;
+        gr_vector_void_star outputs{&rx[0], &rx[1]};
+        failures += !source->start() || source->work(2, inputs, outputs) != 1 || !source->stop();
+        failures += rx[swap] != gr_complex(0.25f, 0.125f);
+        failures += rx[!swap] != gr_complex(-0.5f, 0.375f);
+        const gr_complex a(0.25f, 0.125f), b(-0.5f, 0.375f);
+        inputs = {&a, &b};
+        failures += !sink->start() || sink->work(1, inputs, outputs) != 1 || !sink->stop();
+        const std::vector<int16_t> normal{512, 256, -1024, 768};
+        const std::vector<int16_t> swapped{-1024, 768, 512, 256};
+        failures += captured_samples != (swap ? swapped : normal);
+      }
+    } else if (test == "antenna-map") {
+      runtime_version = {2, 7, 0, "fixture"};
+      const std::string args = "bladerf=0,numchan=2,feature=default";
+      auto source = gr::bladeRF::source::make(args);
+      auto sink = gr::bladeRF::sink::make(args);
+      for (bool tx : {false, true}) {
+        gain_read_status = BLADERF_ERR_IO;
+        const auto before = gain_writes;
+        try {
+          if (tx) sink->set_gain(20, 0);
+          else source->set_gain(20, 0);
+          ++failures;
+        } catch (const std::runtime_error &) {
+          failures += gain_writes != before + 1;
+        }
+        gain_read_status = 0;
+        const auto actual = tx ? sink->set_gain(20, 0) : source->set_gain(20, 0);
+        failures += gain_writes != before + 2 || actual != 20;
+      }
+      failures += sink->set_gain(-23.75, 0) != -24;
+      failures += sink->set_gain(-23.75, 0) != -24;
+      failures += sink->set_gain(10.75, 0) != 11;
+      failures += sink->set_gain(40, 1) != 40;
+      pause_gain = true;
+      auto write = std::async(std::launch::async, [&] { return source->set_gain(14, 0); });
+      const auto ready = reading_gain.get_future().wait_for(std::chrono::seconds(2));
+      auto route = std::async(std::launch::async, [&] { return source->set_antenna("RX2", 0); });
+      const auto early = route.wait_for(std::chrono::milliseconds(50));
+      resume_gain.set_value();
+      failures += ready != std::future_status::ready || early != std::future_status::timeout;
+      failures += write.get() != 14 || route.get() != "RX2";
+      if (source->set_gain(14, 0) != 14 || source->get_gain(0) != 14) {
+        std::cerr << "switched RX retained old gain" << std::endl;
+        ++failures;
+      }
+      failures += source->set_antenna("RX1", 0) != "RX1";
+      failures += source->set_gain(10.75, 0) != 11;
+      failures += source->set_gain(40, "full", 0) != 40;
+      const auto before = gain_writes;
+      if (source->set_gain(11, 0) != 11 || source->get_gain(0) != 11 ||
+          gain_writes != before + 1) {
+        std::cerr << "RX gain stage left a stale overall gain" << std::endl;
+        ++failures;
+      }
+      failures += !source->set_gain_mode(true, 0);
+      if (source->set_gain(11, 0) != 11 || source->get_gain_mode(0)) {
+        std::cerr << "cached RX gain skipped manual mode" << std::endl;
+        ++failures;
+      }
+      failures += source->set_gain(40, 1) != 40;
+      failures += source->set_antenna("RX1", 0) != "RX1";
+      failures += source->set_antenna("RX1", 1) != "RX1";
+      failures += source->get_antenna(0) != "RX2";
+      failures += source->set_gain(11, 0) != 11 || source->get_gain(0) != 11;
+      failures += source->set_antenna("RX1", 0) != "RX1";
+      failures += source->get_antenna(1) != "RX2";
+      failures += sink->set_antenna("TX1", 0) != "TX1";
+      failures += sink->set_antenna("TX1", 1) != "TX1";
+      failures += sink->get_antenna(0) != "TX2";
+      failures += sink->set_gain(11, 0) != 11 || sink->get_gain(0) != 11;
+      failures += sink->set_antenna("TX1", 0) != "TX1";
+      failures += sink->get_antenna(1) != "TX2";
+    } else if (test == "antenna-switch" || test == "tx-antenna-switch") {
+      const bool tx = test == "tx-antenna-switch";
+      bladerf_source_c_sptr source;
+      bladerf_sink_c_sptr sink;
+      auto tb = gr::make_top_block("bladeRF live antenna switching");
+      if (tx) {
+        sink = make_bladerf_sink_c("bladerf=0,numchan=1,feature=default");
+        tb->connect(gr::blocks::null_source::make(sizeof(gr_complex)), 0, sink, 0);
+      } else {
+        source = make_bladerf_source_c("bladerf=0,numchan=1,feature=default");
+        tb->connect(source, 0, gr::blocks::null_sink::make(sizeof(gr_complex)), 0);
+      }
+      tb->start();
+      auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      while (stream_calls == 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      if (stream_calls == 0) {
+        tb->stop();
+        tb->wait();
+        std::cerr << "antenna-switch: scheduler did not start" << std::endl;
+        return 125;
+      }
+      const std::string original = tx ? "TX1" : "RX1";
+      const auto first = tx ? BLADERF_CHANNEL_TX(0) : BLADERF_CHANNEL_RX(0);
+      const auto second = tx ? BLADERF_CHANNEL_TX(1) : BLADERF_CHANNEL_RX(1);
+      const std::string target = tx ? "TX2" : "RX2";
+      enum fault { enable, disable, invalid };
+      for (const auto failure : {enable, disable, invalid, invalid}) {
+        const auto attempt = failure == invalid ? "invalid" : target;
+        fail_channel = failure == enable ? second : BLADERF_CHANNEL_INVALID;
+        fail_disable_once = failure == disable;
+        pause_enable = failure == enable;
+        auto change = std::async(std::launch::async, [&] {
+          try {
+            if (tx) sink->set_antenna(attempt);
+            else source->set_antenna(attempt);
+          } catch (const std::runtime_error &) {
+            return true;
+          }
+          return false;
+        });
+        if (pause_enable) {
+          const auto ready = enabling.get_future().wait_for(std::chrono::seconds(2));
+          auto read = std::async(std::launch::async, [&] {
+            return tx ? sink->get_antenna() : source->get_antenna();
+          });
+          const auto early = read.wait_for(std::chrono::milliseconds(50));
+          resume_enable.set_value();
+          if (ready != std::future_status::ready || read.get() != original ||
+              early != std::future_status::timeout) {
+            std::cerr << "antenna read exposed a failed switch" << std::endl;
+            ++failures;
+          }
+        }
+        failures += !change.get();
+        const auto selected = tx ? sink->get_antenna() : source->get_antenna();
+        failures += selected != original || enabled != (1u << first);
+      }
+      fail_disable_once = false;
+      fail_channel = BLADERF_CHANNEL_INVALID;
+      for (unsigned int lane : {1u, 0u, 1u, 0u}) {
+        const std::string antenna = std::string(tx ? "TX" : "RX") + std::to_string(lane + 1);
+        channel_count_delay_ms = 20;
+        if (tx) {
+          failures += sink->set_antenna(antenna) != antenna;
+        } else {
+          failures += source->set_antenna(antenna) != antenna;
+        }
+        channel_count_delay_ms = 0;
+        const unsigned int before = stream_calls;
+        deadline = std::chrono::steady_clock::now() +
+                   std::chrono::milliseconds(500);
+        while (stream_calls == before &&
+               std::chrono::steady_clock::now() < deadline) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        const bool resumed = stream_calls != before;
+        const auto channel = tx ? BLADERF_CHANNEL_TX(lane) : BLADERF_CHANNEL_RX(lane);
+        failures += !resumed || enabled != (1u << channel);
+        std::cout << "antenna-switch: " << antenna << " resumed=" << resumed
+                  << " enabled=" << enabled << std::endl;
+      }
+      tb->stop();
+      tb->wait();
+      failures += enabled != 0;
     } else if (test == "scheduler" || test == "tx-scheduler" ||
                test == "rx-scheduler-stop" || test == "tx-scheduler-stop") {
       auto tb = gr::make_top_block("bladeRF failed startup");
@@ -1760,6 +1947,136 @@ int main(int argc, char **argv) {
         failures += stream_calls != 1 || captured_samples != std::vector<int16_t>({512, 256});
       } else if (remove_on_work) {
         failures += stream_calls != 3;
+      }
+    } else if (test == "shared-format") {
+      for (const unsigned minor : {6u, 7u}) {
+        runtime_version = {2, static_cast<uint16_t>(minor), 1, "fixture"};
+        for (const auto mode : {BLADERF_TUNING_MODE_HOST, BLADERF_TUNING_MODE_FPGA}) {
+          tuning = mode;
+          const std::string args = "bladerf=0,numchan=2,feature=default";
+          for (bool tx_first : {false, true}) {
+            std::shared_ptr<gr::sync_block> first = make_bladerf_source_c(args);
+            std::shared_ptr<gr::sync_block> second = make_bladerf_sink_c(args);
+            if (tx_first) first.swap(second);
+            if (!first->start()) return 1;
+            const auto before = enabled.load();
+            const auto configs = sync_calls;
+            const bool unsafe = minor < 7 && mode == BLADERF_TUNING_MODE_HOST;
+            const bool started = second->start();
+            failures += started == unsafe;
+            if (unsafe) failures += sync_calls != configs || enabled != before;
+            if (started) failures += !second->stop() || enabled != before;
+            failures += !first->stop() || enabled != 0;
+          }
+        }
+      }
+      tuning = BLADERF_TUNING_MODE_HOST;
+      for (bool tx : {false, true}) {
+        const std::string args = "bladerf=0,numchan=1,feature=default";
+        std::shared_ptr<gr::sync_block> active, standby;
+        if (tx) {
+          active = make_bladerf_sink_c(args);
+          auto second = make_bladerf_sink_c(args);
+          second->set_antenna("TX2", 0);
+          standby = second;
+        } else {
+          active = make_bladerf_source_c(args);
+          auto second = make_bladerf_source_c(args);
+          second->set_antenna("RX2", 0);
+          standby = second;
+        }
+        if (!active->start()) return 1;
+        reject_disable = tx ? BLADERF_CHANNEL_TX(0) : BLADERF_CHANNEL_RX(0);
+        const auto first = 1u << reject_disable;
+        failures += active->stop() || enabled != first;
+        failures += active->stop() || enabled != first;
+        failures += standby->start() || enabled != first;
+        reject_disable = BLADERF_CHANNEL_INVALID;
+        failures += !active->stop() || enabled != 0;
+        failures += !standby->start() || enabled != (first << 2);
+        failures += !standby->stop() || enabled != 0;
+        if (!active->start()) return 1;
+        reject_disable = tx ? BLADERF_CHANNEL_TX(0) : BLADERF_CHANNEL_RX(0);
+        try {
+          if (tx) std::static_pointer_cast<bladerf_sink_c>(active)->set_antenna("TX2", 0);
+          else std::static_pointer_cast<bladerf_source_c>(active)->set_antenna("RX2", 0);
+          ++failures;
+        } catch (const std::runtime_error &) {}
+        failures += standby->start() || enabled != first;
+        reject_disable = BLADERF_CHANNEL_INVALID;
+        failures += !standby->start() || enabled != (first << 2);
+        failures += !standby->stop() || enabled != 0;
+      }
+      const std::string args = "bladerf=0,numchan=1,";
+      for (const unsigned minor : {6u, 7u}) {
+        runtime_version = {2, static_cast<uint16_t>(minor), 1, "fixture"};
+        for (bool tx_first : {true, false}) {
+          for (const auto &formats : {
+                   std::make_pair("feature=default,sample_format=16bit",
+                                  "feature=default,sample_format=8bit"),
+                   std::make_pair("feature=default,sample_format=16bit",
+                                  "feature=default,sample_format=16bit,metadata=True"),
+                   std::make_pair("feature=oversample", "feature=oversample,sample_format=16bit_packed")}) {
+            std::shared_ptr<gr::sync_block> first;
+            if (tx_first) first = make_bladerf_sink_c(args + formats.first);
+            else first = make_bladerf_source_c(args + formats.first);
+            failures += !first->start();
+            const auto before = feature_calls;
+            const auto active = enabled.load();
+            bool rejected = false;
+            try {
+              if (tx_first) make_bladerf_source_c(args + formats.second);
+              else make_bladerf_sink_c(args + formats.second);
+            } catch (const std::runtime_error &error) {
+              rejected = std::string(error.what()).find("format") != std::string::npos;
+            }
+            failures += !rejected || before != feature_calls || active != enabled;
+            failures += !first->stop();
+          }
+        }
+        for (bool tx : {false, true}) {
+          std::shared_ptr<gr::sync_block> active, spare;
+          if (tx) {
+            active = make_bladerf_sink_c(args + "sample_format=16bit");
+            spare = make_bladerf_sink_c(args + "sample_format=16bit");
+          } else {
+            active = make_bladerf_source_c(args + "sample_format=16bit");
+            spare = make_bladerf_source_c(args + "sample_format=16bit");
+          }
+          failures += !active->start();
+          const auto writes = mux_writes;
+          try {
+            if (tx) make_bladerf_sink_c(args + "sample_format=16bit");
+            else make_bladerf_source_c(args + "sample_format=16bit");
+            ++failures;
+          } catch (const std::runtime_error &) {
+            failures += mux_writes != writes;
+          }
+          const auto configured = sync_calls;
+          const auto modules = enabled.load();
+          failures += spare->start() || sync_calls != configured;
+          failures += !spare->stop() || enabled != modules;
+          standby = spare.get();
+          if (tx) {
+            std::static_pointer_cast<bladerf_sink_c>(active)->set_antenna("TX2", 0);
+          } else {
+            std::static_pointer_cast<bladerf_source_c>(active)->set_antenna("RX2", 0);
+          }
+          failures += standby != nullptr || standby_started;
+          failures += !active->stop() || !spare->start() || !spare->stop();
+        }
+        auto prepared = make_bladerf_source_c(args + "sample_format=16bit");
+        prepared_rx = prepared.get();
+        auto unused = make_bladerf_source_c(args + "sample_format=16bit");
+        failures += prepared_rx != nullptr || started_during_init;
+        failures += !prepared->start() || !prepared->stop();
+        auto stopped = make_bladerf_source_c(args + "sample_format=16bit");
+        failures += !stopped->start() || !stopped->stop();
+        auto source = make_bladerf_source_c(args + "sample_format=8bit");
+        auto sink = make_bladerf_sink_c(args + "sample_format=8bit");
+        failures += !source->start() || !sink->start();
+        failures += !source->stop() || stopped->start();
+        failures += !sink->stop() || !stopped->start() || !stopped->stop();
       }
     } else if (test == "shared-feature") {
       for (bool tx_first : {true, false}) {
