@@ -28,6 +28,9 @@
 #include "config.h"
 #endif
 
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <iostream>
 
 #include <boost/assign.hpp>
@@ -110,8 +113,9 @@ bladerf_sink_c::bladerf_sink_c(const std::string &args) :
   /* Set up constraints */
   int const alignment_multiple = volk_get_alignment() / sizeof(gr_complex);
   set_alignment(std::max(1,alignment_multiple));
-  set_max_noutput_items(_samples_per_buffer);
-  set_output_multiple(get_num_channels());
+  set_max_noutput_items(_samples_per_buffer / get_num_channels());
+  const int multiple = _packed_pairs && get_num_channels() == 1 ? 2 : 1;
+  set_output_multiple(multiple);
 
   /* Set channel layout */
   _layout = (get_num_channels() > 1) ? BLADERF_TX_X2 : BLADERF_TX_X1;
@@ -233,43 +237,50 @@ int bladerf_sink_c::work(int noutput_items,
 
   // if we aren't running, nothing to do here
   if (!_running) {
-    return 0;
+    return WORK_DONE;
+  }
+  if (_packed_pairs && nstreams == 1) {
+    noutput_items -= noutput_items % 2;
+    if (!noutput_items) return 0;
   }
 
+  const size_t frames = std::min<size_t>(noutput_items, _samples_per_buffer / nstreams);
+  const int sample_count = frames * nstreams;
   // copy the samples from input_items
   gr_complex const **in = reinterpret_cast<gr_complex const **>(&input_items[0]);
 
   if (nstreams > 1) {
-    // we need to interleave the streams as we copy
-    gr_complex *intl_out = _32fcbuf;
-
-    for (size_t i = 0; i < (noutput_items/nstreams); ++i) {
-      for (size_t n = 0; n < nstreams; ++n) {
-        memcpy(intl_out++, in[n]++, sizeof(gr_complex));
-      }
+    const auto *tx1 = in[_chanmap.at(BLADERF_CHANNEL_TX(0))];
+    const auto *tx2 = in[_chanmap.at(BLADERF_CHANNEL_TX(1))];
+    for (size_t i = 0; i < frames; ++i) {
+      _32fcbuf[2 * i] = tx1[i];
+      _32fcbuf[2 * i + 1] = tx2[i];
     }
   } else {
     // no interleaving to do: simply copy everything
-    memcpy(_32fcbuf, in[0], noutput_items * sizeof(gr_complex));
+    memcpy(_32fcbuf, in[0], sample_count * sizeof(gr_complex));
   }
 
   // convert floating point to fixed point and scale
-  // input_items is gr_complex (2x float), so num_points is 2*noutput_items
-  if (_format == BLADERF_FORMAT_SC8_Q7) {
+  // input_items is gr_complex (2x float), so num_points is 2*sample_count
+  if (_format == BLADERF_FORMAT_SC8_Q7 || _format == BLADERF_FORMAT_SC8_Q7_META) {
     volk_32f_s32f_convert_8i((int8_t*)_16icbuf, reinterpret_cast<float const *>(_32fcbuf),
-                             SCALING_FACTOR_SC8_Q7, 2*noutput_items);
+                             SCALING_FACTOR_SC8_Q7, 2*sample_count);
   }
   else {
     volk_32f_s32f_convert_16i(_16icbuf, reinterpret_cast<float const *>(_32fcbuf),
-                              SCALING_FACTOR_SC16_Q11, 2*noutput_items);
+                              SCALING_FACTOR_SC16_Q11, 2*sample_count);
+    for (int i = 0; i < 2 * sample_count; ++i) {
+      _16icbuf[i] = std::max<int16_t>(-2048, std::min<int16_t>(2047, _16icbuf[i]));
+    }
   }
 
   // transmit the samples from the temp buffer
   if (BLADERF_FORMAT_SC16_Q11_META == _format || _format == BLADERF_FORMAT_SC8_Q7_META) {
-    status = transmit_with_tags(_16icbuf, noutput_items);
+    status = transmit_with_tags(_16icbuf, sample_count);
   } else {
     status = bladerf_sync_tx(_dev.get(), static_cast<void const *>(_16icbuf),
-                             noutput_items, NULL, _stream_timeout);
+                             sample_count, NULL, _stream_timeout);
   }
 
   // handle failure
@@ -285,7 +296,7 @@ int bladerf_sink_c::work(int noutput_items,
     _failures = 0;
   }
 
-  return noutput_items/get_num_channels();
+  return frames;
 }
 
 int bladerf_sink_c::transmit_with_tags(void const *samples,
