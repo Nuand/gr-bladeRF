@@ -49,7 +49,7 @@ if(BUILD_TESTING AND UNIX AND NOT APPLE)
         gnuradio::gnuradio-blocks ${LIBBLADERF_LIBRARIES} ${Volk_LIBRARIES})
     foreach(test options shared shared-feature
             rx-partial
-            samples
+            bandwidth samples
             tx-clipping tx-spectrum
             feature-compatibility timeouts pmic)
         add_test(NAME bladerf.${test} COMMAND qa_bladerf_lifecycle ${test})

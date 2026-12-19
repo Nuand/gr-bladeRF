@@ -883,6 +883,82 @@ int main(int argc, char **argv) {
           failures += !sink->stop() || allocations != 0 || enabled != 0;
         }
       }
+    } else if (test == "bandwidth") {
+      for (const char *feature : {"default", "oversample"}) {
+        for (bool tx : {false, true}) {
+          const std::string args =
+              std::string("bladerf=0,numchan=2,feature=") + feature;
+          bladerf_source_c_sptr source;
+          bladerf_sink_c_sptr sink;
+          if (tx) {
+            sink = make_bladerf_sink_c(args);
+          } else {
+            source = make_bladerf_source_c(args);
+          }
+          for (int status : {0, BLADERF_ERR_UNSUPPORTED, BLADERF_ERR_IO,
+                             BLADERF_ERR_NODEV}) {
+            bandwidth_status = status;
+            for (size_t channel : {0u, 1u}) {
+              for (double requested : {0.0, 6000000.0, 92000000.0}) {
+                bandwidth = 56000000;
+                bool threw = false;
+                double actual = 0;
+                try {
+                  if (tx) {
+                    actual = sink->set_bandwidth(requested, channel);
+                  } else {
+                    actual = source->set_bandwidth(requested, channel);
+                  }
+                } catch (const std::runtime_error &) {
+                  threw = true;
+                }
+                const bool unsupported_oversample =
+                    status == BLADERF_ERR_UNSUPPORTED &&
+                    std::string(feature) == "oversample";
+                failures += threw != (requested > 56000000 || (status != 0 && !unsupported_oversample));
+                if (!threw) {
+                  failures += actual != bandwidth;
+                }
+                if (status != 0) {
+                  failures += bandwidth != 56000000;
+                }
+              }
+            }
+          }
+          bandwidth_status = 0;
+          bandwidth_read_status = BLADERF_ERR_IO;
+          bool threw = false;
+          try {
+            if (tx) {
+              sink->set_bandwidth(6000000);
+            } else {
+              source->set_bandwidth(6000000);
+            }
+          } catch (const std::runtime_error &) {
+            threw = true;
+          }
+          failures += !threw;
+          bandwidth_read_status = 0;
+        }
+      }
+      auto source = gr::bladeRF::source::make("bladerf=0,numchan=1,feature=default");
+      auto sink = gr::bladeRF::sink::make("bladerf=0,numchan=1,feature=default");
+      for (bool tx : {false, true}) {
+        const auto set = [&](double value) {
+          if (tx) return sink->set_bandwidth(value);
+          return source->set_bandwidth(value);
+        };
+        failures += set(6000000) != 6000000;
+        bandwidth_read_status = BLADERF_ERR_IO;
+        try {
+          set(8000000);
+          ++failures;
+        } catch (const std::runtime_error &) {
+          failures += bandwidth != 8000000;
+        }
+        bandwidth_read_status = 0;
+        failures += set(6000000) != 6000000 || bandwidth != 6000000;
+      }
     } else if (test == "rx-partial") {
       for (const char *format : {"16bit", "8bit"}) {
         for (int channels : {1, 2}) {
