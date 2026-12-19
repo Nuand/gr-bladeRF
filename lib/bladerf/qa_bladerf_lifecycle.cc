@@ -1491,6 +1491,99 @@ int main(int argc, char **argv) {
         std::cout << "failed TX call " << fail << ", submitted " << stream_calls << std::endl;
         failures += stream_calls != fail || enabled != 0 || error_rate_reads != 0;
       }
+    } else if (test == "tx-gain") {
+      runtime_version = {2, 7, 0, "fixture"};
+      auto sink = gr::bladeRF::sink::make("bladerf=0,numchan=1,feature=default");
+      for (int step : {0, 1, 2}) {
+        if (step > 0) {
+          failures += !tx_muted || sink->set_gain(-20) != -20;
+          if (step == 2) gain_read_status = BLADERF_ERR_IO;
+          try {
+            failures += sink->set_gain(0, "dsa") != 0 || step == 2;
+          } catch (const std::runtime_error &) {
+            failures += step != 2;
+          }
+          gain_read_status = 0;
+          failures += sink->get_gain("dsa") != 0;
+          const auto before = gain_writes;
+          failures += sink->set_gain(-20) != -20 || gain_writes != before + 1;
+        }
+        auto tb = gr::make_top_block("restart TX after a stage write");
+        auto input = gr::blocks::vector_source_c::make(std::vector<gr_complex>(4096));
+        tb->connect(input, 0, sink, 0);
+        tb->run();
+        if (step && unmuted_gain != -20) {
+          std::cerr << "restored TX gain " << unmuted_gain << " instead of -20" << std::endl;
+          ++failures;
+        }
+      }
+      pause_gain = true;
+      auto write = std::async(std::launch::async, [&] { return sink->set_gain(-18); });
+      const auto ready = reading_gain.get_future().wait_for(std::chrono::seconds(2));
+      auto stage = std::async(std::launch::async, [&] { return sink->set_gain(-62, "dsa"); });
+      const auto early = stage.wait_for(std::chrono::milliseconds(50));
+      resume_gain.set_value();
+      failures += ready != std::future_status::ready || early != std::future_status::timeout;
+      failures += write.get() != -18 || stage.get() != -62;
+      if (sink->set_gain(-18) != -18 || sink->get_gain() != -18) {
+        std::cerr << "overlapping stage write retained old gain" << std::endl;
+        ++failures;
+      }
+    } else if (test == "gain-range") {
+      const std::string args = "bladerf=0,numchan=1,feature=default";
+      auto source = make_bladerf_source_c(args);
+      auto sink = make_bladerf_sink_c(args);
+      const auto rx = source->get_gain_range();
+      const auto tx = sink->get_gain_range();
+      const auto dsa = sink->get_gain_range("dsa");
+      failures += rx.start() != -10 || rx.stop() != 62 || rx.step() != 1;
+      failures += std::abs(tx.start() + 23.75) > 1e-5 ||
+                  std::abs(tx.stop() - 66) > 1e-5 || std::abs(tx.step() - 0.25) > 1e-5;
+      failures += std::abs(dsa.start() + 89.75) > 1e-5 ||
+                  dsa.stop() != 0 || std::abs(dsa.step() - 0.25) > 1e-5;
+      failures += sink->set_gain(tx.clip(10.5, true)) != 11;
+      failures += sink->set_gain(tx.values().at(137)) != 11;
+      for (const unsigned minor : {6u, 7u}) {
+        runtime_version = {2, static_cast<uint16_t>(minor), 1, "fixture"};
+        for (const auto mode : {BLADERF_TUNING_MODE_HOST, BLADERF_TUNING_MODE_FPGA}) {
+          tuning = mode;
+          failures += !sink->start() || !sink->stop();
+          const int minimum = minor == 6 && mode == BLADERF_TUNING_MODE_HOST ? -23 : -24;
+          failures += sink->set_gain(tx.start()) != minimum;
+          failures += !sink->start();
+          if (sink->set_gain(tx.start()) != -24 || applied_gain != -24) {
+            std::cerr << "active TX minimum was limited" << std::endl;
+            ++failures;
+          }
+          failures += !sink->stop() || !sink->start() || tx_muted || applied_gain != -24;
+          applied_gain = 0;
+          failures += sink->set_gain(10) != 10 || tx_muted || applied_gain != 10;
+          failures += sink->set_gain(-10, "dsa") != -10 || !sink->stop();
+          failures += sink->set_gain(-70, "dsa") != -70 || sink->get_gain("dsa") != -70;
+          failures += !sink->start();
+          if (applied_gain != -4) std::cerr << "unmute restored stale attenuation" << std::endl;
+          failures += applied_gain != -4 || sink->get_gain("dsa") != -70;
+          failures += !sink->stop() || sink->set_gain(-40, "dsa") != -40;
+          failures += sink->set_gain(9) != 9 || !sink->start() || applied_gain != 9;
+          failures += !sink->stop();
+        }
+      }
+      tuning = BLADERF_TUNING_MODE_HOST;
+      failures += sink->set_gain(dsa.start(), "dsa") != -90;
+      sink.reset();
+      runtime_version = {2, 6, 1, "fixture"};
+      auto block = gr::bladeRF::sink::make(args);
+      failures += block->set_gain(-24) != -23;
+      auto graph = gr::make_top_block("minimum gain after TX starts");
+      graph->connect(gr::blocks::null_source::make(sizeof(gr_complex)), 0, block, 0);
+      graph->start();
+      if (block->set_gain(-24) != -24 || tx_muted || applied_gain != -24) {
+        std::cerr << "cached stopped gain after TX start" << std::endl;
+        ++failures;
+      }
+      graph->stop();
+      graph->wait();
+      failures += source->set_gain(rx.start()) != -10;
     } else if (test == "bandwidth") {
       for (const char *feature : {"default", "oversample"}) {
         for (bool tx : {false, true}) {
