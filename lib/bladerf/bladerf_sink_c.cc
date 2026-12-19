@@ -340,7 +340,7 @@ int bladerf_sink_c::work(int noutput_items,
 int bladerf_sink_c::transmit_with_tags(void const *samples,
                                        int noutput_items)
 {
-  int status;
+  int status = 0;
   int count = 0;
 
   // For a long burst, we may be transmitting the burst contents over
@@ -357,55 +357,42 @@ int bladerf_sink_c::transmit_with_tags(void const *samples,
 
   memset(&meta, 0, sizeof(meta));
 
-  BLADERF_DEBUG("transmit_with_tags(" << noutput_items << ")");
+  const int channels = num_streams(_layout);
+  get_tags_in_window(tags, 0, 0, noutput_items / channels);
 
-  // Important Note: We assume that these tags are ordered by their offsets.
-  // This is true for GNU Radio 3.7.7.x, since the GR runtime libs store
-  // these in a multimap.
-  //
-  // If you're using an earlier GNU Radio version, you may have to sort
-  // the tags vector.
-  get_tags_in_window(tags, 0, 0, noutput_items);
-
-  if (tags.size() == 0) {
-    if (_in_burst) {
-      BLADERF_DEBUG("TX'ing " << noutput_items << " samples within a burst...");
-
-      return bladerf_sync_tx(_dev.get(), samples, noutput_items,
-                             &meta, _stream_timeout);
-    } else {
-      BLADERF_WARNING("Dropping " << noutput_items
-                      << " samples not in a burst.");
-    }
+  if (tags.empty() && !_in_burst) {
+    return 0;
   }
 
-  for (gr::tag_t tag : tags) {
+  static const auto sob = pmt::mp("tx_sob");
+  static const auto eob = pmt::mp("tx_eob");
+  std::sort(tags.begin(), tags.end(), [](const gr::tag_t &a, const gr::tag_t &b) {
+    if (a.offset != b.offset) return a.offset < b.offset;
+    return a.key == sob && b.key != sob;
+  });
+  for (const auto &tag : tags) {
     // Upon seeing an SOB tag, update our offset. We'll TX the start of the
     // burst when we see an EOB or at the end of this function - whichever
     // occurs first.
-    if (pmt::symbol_to_string(tag.key) == "tx_sob") {
+    if (tag.key == sob) {
       if (_in_burst) {
-        BLADERF_WARNING("Got SOB while already within a burst");
-
-        return BLADERF_ERR_INVAL;
+        BLADERF_WARNING("Ignoring SOB within a burst");
+        continue;
       } else {
-        start_idx = static_cast<int>(tag.offset - nitems_read(0));
-
-        BLADERF_DEBUG("Got SOB " << start_idx << " samples into work payload");
+        start_idx = static_cast<int>(tag.offset - nitems_read(0)) * channels;
 
         meta.flags |= (BLADERF_META_FLAG_TX_NOW | BLADERF_META_FLAG_TX_BURST_START);
         _in_burst = true;
       }
 
-    } else if (pmt::symbol_to_string(tag.key) == "tx_eob") {
+    } else if (tag.key == eob) {
       if (!_in_burst) {
-        BLADERF_WARNING("Got EOB while not in burst");
-        return BLADERF_ERR_INVAL;
+        BLADERF_WARNING("Ignoring EOB outside a burst");
+        continue;
       }
 
       // Upon seeing an EOB, transmit what we have and reset our state
-      end_idx = static_cast<int>(tag.offset - nitems_read(0));
-      BLADERF_DEBUG("Got EOB " << end_idx << " samples into work payload");
+      end_idx = (static_cast<int>(tag.offset - nitems_read(0)) + 1) * channels - 1;
 
       if ((start_idx == INVALID_IDX) || (start_idx > end_idx)) {
         BLADERF_DEBUG("Buffer indicies are in an invalid state!");
@@ -413,8 +400,6 @@ int bladerf_sink_c::transmit_with_tags(void const *samples,
       }
 
       count = end_idx - start_idx + 1;
-
-      BLADERF_DEBUG("TXing @ EOB [" << start_idx << ":" << end_idx << "]");
 
       switch (_format)
       {
@@ -436,15 +421,12 @@ int bladerf_sink_c::transmit_with_tags(void const *samples,
         status = bladerf_sync_tx(_dev.get(),
                                  static_cast<void const *>(&((int16_t *)samples)[2 * start_idx]),
                                  count, &meta, _stream_timeout);
-        ++_failures;
         BLADERF_WARNING("Unrecognized bladeRF format. Defaulting to \
                         SC16_Q11/SC16_Q11_META packing scheme.");
         break;
       }
 
-      if (status != 0) {
-        return status;
-      }
+      if (status != 0) return status;
 
       /* TODO: libbladeRF should now take care of this for us,
        *       as of the libbladeRF version that includes the
@@ -452,32 +434,27 @@ int bladerf_sink_c::transmit_with_tags(void const *samples,
        *       (The meta.flags changes would then be applied to the previous
        *       bladerf_sync_tx() call.)
        */
-      BLADERF_DEBUG("TXing Zeros with burst end flag");
-
       meta.flags &= ~(BLADERF_META_FLAG_TX_NOW | BLADERF_META_FLAG_TX_BURST_START);
       meta.flags |= BLADERF_META_FLAG_TX_BURST_END;
 
       status = bladerf_sync_tx(_dev.get(), static_cast<void const *>(zeros),
                                4, &meta, _stream_timeout);
 
+      if (status != 0) {
+        BLADERF_DEBUG("Failed to send zero samples to flush EOB");
+        return status;
+      }
       /* Reset our state */
       start_idx = INVALID_IDX;
       end_idx = (noutput_items - 1);
       meta.flags = 0;
       _in_burst = false;
-
-      if (status != 0) {
-        BLADERF_DEBUG("Failed to send zero samples to flush EOB");
-        return status;
-      }
     }
   }
 
   // We had a start of burst with no end yet - transmit those samples
   if (_in_burst) {
     count = end_idx - start_idx + 1;
-
-    BLADERF_DEBUG("TXing SOB [" << start_idx << ":" << end_idx << "]");
 
     if (_format == BLADERF_FORMAT_SC8_Q7 || _format == BLADERF_FORMAT_SC8_Q7_META) {
       status = bladerf_sync_tx(_dev.get(),
