@@ -48,6 +48,7 @@ if(BUILD_TESTING AND UNIX AND NOT APPLE)
     target_link_libraries(qa_bladerf_lifecycle gnuradio-bladeRF
         gnuradio::gnuradio-blocks ${LIBBLADERF_LIBRARIES} ${Volk_LIBRARIES})
     foreach(test options shared shared-feature
+            rx-partial
             feature-compatibility timeouts pmic)
         add_test(NAME bladerf.${test} COMMAND qa_bladerf_lifecycle ${test})
         set_tests_properties(bladerf.${test} PROPERTIES TIMEOUT 10)

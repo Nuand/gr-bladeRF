@@ -774,6 +774,53 @@ int main(int argc, char **argv) {
           failures += !rejected || opens != opened;
         }
       }
+    } else if (test == "rx-partial") {
+      for (const char *format : {"16bit", "8bit"}) {
+        for (int channels : {1, 2}) {
+          auto source = make_bladerf_source_c(
+              std::string("bladerf=0,feature=default,metadata=True,sample_format=") +
+              format + ",numchan=" + std::to_string(channels));
+          failures += !source->start();
+          if (channels == 2) {
+            receive_status = BLADERF_ERR_TIMEOUT;
+            gr_vector_const_void_star inputs;
+            std::vector<gr_complex> first(2048, {7, 7}), second(first);
+            gr_vector_void_star outputs{first.data(), second.data()};
+            receive_count = 2044;
+            for (int i = 0; i < 4; ++i) {
+              failures += source->work(2048, inputs, outputs) != 1022;
+              for (const auto &lane : {first.data(), second.data()})
+                failures += lane[1021] != gr_complex() || lane[1022] != gr_complex(7, 7);
+            }
+            for (int invalid : {2043, 2049}) {
+              receive_count = invalid;
+              failures += source->work(2048, inputs, outputs) != 0;
+            }
+            receive_status = 0;
+          }
+          for (int count : {8, 4, 0}) {
+            receive_count = count;
+            std::array<gr_complex, 16> first, second;
+            first.fill(gr_complex(7, 7));
+            second.fill(gr_complex(7, 7));
+            gr_vector_const_void_star inputs;
+            gr_vector_void_star outputs{first.data(), second.data()};
+            const int produced = source->work(8, inputs, outputs);
+            failures += produced != count / channels;
+            for (int channel = 0; channel < channels; ++channel) {
+              const gr_complex *output = first.data();
+              if (channel != 0) {
+                output = second.data();
+              }
+              failures += !std::all_of(output, output + count / channels,
+                  [](gr_complex value) { return value == gr_complex(0, 0); });
+              failures += !std::all_of(output + count / channels, output + 16,
+                  [](gr_complex value) { return value == gr_complex(7, 7); });
+            }
+          }
+          failures += !source->stop();
+        }
+      }
     } else if (test == "pmic") {
       for (bool tx : {false, true}) {
         {
