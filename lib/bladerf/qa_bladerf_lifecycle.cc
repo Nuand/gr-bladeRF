@@ -714,7 +714,57 @@ int main(int argc, char **argv) {
   const std::string test = argv[1];
   unsigned int failures = 0;
   try {
-    if (test == "options") {
+    if (test == "fpga-reload") {
+      const std::string args = "bladerf=0,numchan=1,feature=default,fpga=";
+      gr::bladeRF::source::make(args + "unused.rbf,fpga-reload=False");
+      failures += !fpga_path.empty();
+
+      fpga_status = BLADERF_ERR_NO_FILE;
+      try {
+        gr::bladeRF::source::make(args + "~/missing.rbf,fpga-reload=True");
+        std::cerr << "continued with the old FPGA after a failed reload" << std::endl;
+        ++failures;
+      } catch (const std::runtime_error &error) {
+        failures += std::string(error.what()).find(fpga_path) == std::string::npos;
+      }
+      const char *home = std::getenv("HOME");
+      failures += !home || fpga_path != std::string(home) + "/missing.rbf";
+
+      fpga_status = 0;
+      gr::bladeRF::sink::make(args + "/images/hosted.rbf,fpga-reload=1");
+      failures += fpga_path != "/images/hosted.rbf";
+      gr::bladeRF::sink::make(args + R"(/tmp/board\'s A\, B\\hosted.rbf,fpga-reload=1)");
+      failures += fpga_path != R"(/tmp/board's A, B\hosted.rbf)";
+      gr::bladeRF::source::make(args + "/images/hosted.rbf\n,fpga-reload=True");
+      failures += fpga_path != "/images/hosted.rbf";
+      try {
+        gr::bladeRF::sink::make(args + ",fpga-reload=True");
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      {
+        auto tx = make_bladerf_sink_c("bladerf=0,numchan=1,feature=default");
+        failures += tx->set_sample_rate(2e6) != 2e6 || !tx->start();
+        fpga_path.clear();
+        try {
+          make_bladerf_source_c(args + "~/other.rbf,fpga-reload=True,in_clk=ONBOARD");
+          ++failures;
+        } catch (const std::runtime_error &) {}
+        failures += !fpga_path.empty() || drain_rate != 2000000;
+        failures += !tx->stop();
+      }
+      for (const auto *format : {"16bit_packed", "8bit"}) {
+        const std::string tx_args = "bladerf=0,numchan=1,feature=default,sample_format=";
+        auto tx = make_bladerf_sink_c(tx_args + format);
+        const auto before = sync_calls;
+        fpga_version.minor = std::string(format) == "8bit" ? 14 : 15;
+        make_bladerf_source_c(args + "~/older.rbf,fpga-reload=True");
+        failures += tx->start() || sync_calls != before;
+        failures += !tx->stop();
+        fpga_version.minor = 16;
+        make_bladerf_source_c(args + "~/newer.rbf,fpga-reload=True");
+        failures += !tx->start() || !tx->stop();
+      }
+    } else if (test == "options") {
       const auto before = opens;
       bool incompatible = false;
       try {
