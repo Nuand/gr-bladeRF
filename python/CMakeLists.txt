@@ -28,6 +28,9 @@ GR_PYTHON_INSTALL(
 ########################################################################
 # Handle the unit tests
 ########################################################################
+if(NOT BUILD_TESTING)
+    return()
+endif()
 include(GrTest)
 
 set(GR_TEST_TARGET_DEPS gnuradio-bladeRF)

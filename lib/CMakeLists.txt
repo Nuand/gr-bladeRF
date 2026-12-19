@@ -63,7 +63,7 @@ target_link_libraries(gnuradio-bladeRF ${gr_bladerf_libs})
 # Install built library files
 ########################################################################
 include(GrMiscUtils)
-GR_LIBRARY_FOO(gnuradio-bladeRF)
+GR_LIBRARY_FOO(gnuradio-bladeRF Gnuradio)
 
 if(UNIX AND NOT APPLE)
     set(gr_bladerf_library_name
@@ -73,7 +73,7 @@ if(UNIX AND NOT APPLE)
         set(gr_bladerf_library_dir
             \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${GR_LIBRARY_DIR}\")
         file(GLOB gr_bladerf_installed_libraries
-            \"\${gr_bladerf_library_dir}/${gr_bladerf_library_name}.*\")
+            \"\${gr_bladerf_library_dir}/${gr_bladerf_library_name}.${LIBVER}.*\")
         foreach(gr_bladerf_installed_library IN LISTS gr_bladerf_installed_libraries)
             if(NOT IS_SYMLINK \"\${gr_bladerf_installed_library}\"
                AND NOT \"\${gr_bladerf_installed_library}\" STREQUAL
