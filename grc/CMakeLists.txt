@@ -28,3 +28,9 @@ add_custom_target(bladeRF_grc_yaml_blocks ALL DEPENDS ${yaml_blocks})
 install(FILES
     ${yaml_blocks} DESTINATION share/gnuradio/grc/blocks
 )
+
+if(BUILD_TESTING AND ENABLE_PYTHON)
+    add_test(NAME qa_grc COMMAND ${PYTHON_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/qa_bladerf_blocks.py ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(qa_grc PROPERTIES TIMEOUT 30)
+endif()
