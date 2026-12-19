@@ -70,11 +70,11 @@ bladerf_source_c::bladerf_source_c(const std::string &args) :
                   args_to_io_signature(args)),
   _16icbuf(NULL),
   _32fcbuf(NULL),
-  _running(false),
   _agcmode(BLADERF_GAIN_DEFAULT)
 {
   dict_t dict = params_to_dict(args);
   /* Perform src/sink agnostic initializations */
+  _dual_rx = get_num_channels() > 1;
   init(dict, BLADERF_RX);
 
   setup_blade_messaging();
@@ -134,6 +134,8 @@ bladerf_source_c::bladerf_source_c(const std::string &args) :
     _chanmap[BLADERF_CHANNEL_RX(ch)] = ch;
   }
 
+  release_format();
+  _initializing = false;
   BLADERF_DEBUG("initialization complete");
 }
 
@@ -175,72 +177,80 @@ size_t bladerf_source_c::get_num_channels()
 bool bladerf_source_c::start()
 {
   int status;
+  size_t alignment = volk_get_alignment();
+  std::unique_lock<std::recursive_mutex> guard(d_mutex);
 
-  BLADERF_DEBUG("starting source");
+  if (_running) {
+    return true;
+  }
+  if (!reserve_format(BLADERF_RX)) {
+    BLADERF_WARNING("Stream already active or incompatible format on shared bladeRF");
+    return false;
+  }
+  _failures = 0;
 
-  gr::thread::scoped_lock guard(d_mutex);
-
-  status = bladerf_sync_config(_dev.get(), _layout, _format, _num_buffers,
-                               _samples_per_buffer, _num_transfers,
-                               _stream_timeout);
-  if (status != 0) {
-    BLADERF_THROW_STATUS(status, "bladerf_sync_config failed");
+  _running = true;
+  _16icbuf = reinterpret_cast<int16_t *>(
+      volk_malloc(2 * _samples_per_buffer * sizeof(int16_t), alignment));
+  _32fcbuf = reinterpret_cast<gr_complex *>(
+      volk_malloc(_samples_per_buffer * sizeof(gr_complex), alignment));
+  if (_16icbuf == NULL || _32fcbuf == NULL) {
+    BLADERF_WARN_STATUS(BLADERF_ERR_MEM, "Conversion buffer allocation failed");
+    goto failed;
   }
 
+  CHECK_STATUS(set_trigger_arm(true));
+  CHECK_STATUS(bladerf_sync_config(_dev.get(), _layout, _format, _num_buffers,
+                                  _samples_per_buffer, _num_transfers,
+                                  _stream_timeout));
   for (size_t ch = 0; ch < get_max_channels(); ++ch) {
     bladerf_channel brfch = BLADERF_CHANNEL_RX(ch);
     if (get_channel_enable(brfch)) {
-      status = bladerf_enable_module(_dev.get(), brfch, true);
-      if (status != 0) {
-        BLADERF_THROW_STATUS(status, "bladerf_enable_module failed");
-      }
+      CHECK_STATUS(bladerf_enable_module(_dev.get(), brfch, true));
     }
   }
-
-  /* Allocate memory for conversions in work() */
-  size_t alignment = volk_get_alignment();
-
-  _16icbuf = reinterpret_cast<int16_t *>(volk_malloc(2*_samples_per_buffer*sizeof(int16_t), alignment));
-  _32fcbuf = reinterpret_cast<gr_complex *>(volk_malloc(_samples_per_buffer*sizeof(gr_complex), alignment));
-
-  _running = true;
-  fire_trigger();
+  CHECK_STATUS(fire_trigger());
   return true;
+
+failed:
+  stop();
+  return false;
 }
 
 bool bladerf_source_c::stop()
 {
-  disable_triggers();
-  int status;
-
-  BLADERF_DEBUG("stopping source");
-
-  gr::thread::scoped_lock guard(d_mutex);
+  std::unique_lock<std::recursive_mutex> guard(d_mutex);
 
   if (!_running) {
-    BLADERF_WARNING("source already stopped, nothing to do here");
-    return true;
+    return release_format(true);
   }
-
   _running = false;
 
-  for (size_t ch = 0; ch < get_max_channels(); ++ch) {
-    bladerf_channel brfch = BLADERF_CHANNEL_RX(ch);
-    if (get_channel_enable(brfch)) {
-      status = bladerf_enable_module(_dev.get(), brfch, false);
-      if (status != 0) {
-        BLADERF_THROW_STATUS(status, "bladerf_enable_module failed");
+  int status = set_trigger_arm(false);
+  std::lock_guard<std::mutex> transfer(transfer_mutex(BLADERF_RX));
+  bool success = status == 0 || status == BLADERF_ERR_NODEV;
+  if (status != BLADERF_ERR_NODEV) {
+    for (size_t ch = 0; ch < get_max_channels(); ++ch) {
+      bladerf_channel brfch = BLADERF_CHANNEL_RX(ch);
+      if (get_channel_enable(brfch)) {
+        status = bladerf_enable_module(_dev.get(), brfch, false);
+        if (status == BLADERF_ERR_NODEV) {
+          break;
+        }
+        if (status != 0) {
+          BLADERF_WARN_STATUS(status, "bladerf_enable_module failed");
+          defer_disable(brfch);
+          success = false;
+        }
       }
     }
   }
 
-  /* Deallocate conversion memory */
   volk_free(_16icbuf);
   volk_free(_32fcbuf);
   _16icbuf = NULL;
   _32fcbuf = NULL;
-
-  return true;
+  return release_format() && success;
 }
 
 int bladerf_source_c::work(int noutput_items,
@@ -252,7 +262,7 @@ int bladerf_source_c::work(int noutput_items,
   struct bladerf_metadata *meta_ptr = NULL;
   size_t nstreams = num_streams(_layout);
 
-  gr::thread::scoped_lock guard(d_mutex);
+  std::unique_lock<std::recursive_mutex> guard(d_mutex);
 
   // if we aren't running, nothing to do here
   if (!_running) {
@@ -262,6 +272,9 @@ int bladerf_source_c::work(int noutput_items,
     noutput_items -= noutput_items % 2;
     if (!noutput_items) return 0;
   }
+
+  std::lock_guard<std::mutex> transfer(transfer_mutex(BLADERF_RX));
+  guard.unlock();
 
   // set up metadata
   if (BLADERF_FORMAT_SC16_Q11_META == _format ||

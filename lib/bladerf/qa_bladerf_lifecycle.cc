@@ -1171,6 +1171,32 @@ int main(int argc, char **argv) {
         }
         failures += opens != closes || enabled != 0;
       }
+    } else if (test == "scheduler" || test == "tx-scheduler" ||
+               test == "rx-scheduler-stop" || test == "tx-scheduler-stop") {
+      auto tb = gr::make_top_block("bladeRF failed startup");
+      if (test.find("tx-") == 0) {
+        auto input = gr::blocks::vector_source_c::make(
+            {{0.25f, 0.125f}, {0.5f, 0.25f}, {0.125f, -0.25f}}, false);
+        tb->connect(input, 0,
+                    make_bladerf_sink_c("bladerf=0,numchan=1,feature=default"), 0);
+      } else {
+        tb->connect(make_bladerf_source_c("bladerf=0,numchan=1,feature=default"), 0,
+                    gr::blocks::null_sink::make(sizeof(gr_complex)), 0);
+      }
+      if (test.find("stop") != std::string::npos) {
+        receive_status = transmit_status = BLADERF_ERR_TIMEOUT;
+        remove_on_work = true;
+      } else {
+        sync_status = BLADERF_ERR_IO;
+      }
+      tb->start();
+      tb->wait();
+      failures += enabled != 0;
+      if (test == "tx-scheduler-stop") {
+        failures += stream_calls != 1 || captured_samples != std::vector<int16_t>({512, 256});
+      } else if (remove_on_work) {
+        failures += stream_calls != 3;
+      }
     } else if (test == "shared-feature") {
       for (bool tx_first : {true, false}) {
         feature_status = BLADERF_ERR_IO;

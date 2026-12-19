@@ -21,6 +21,9 @@
 #ifndef INCLUDED_BLADERF_SINK_C_H
 #define INCLUDED_BLADERF_SINK_C_H
 
+#include <atomic>
+#include <chrono>
+
 #include "common_sync_block.h"
 #include "bladerf_common.h"
 
@@ -117,17 +120,16 @@ public:
   void set_biastee_mode(const std::string &mode);
 
 private:
+  int slave_pending();
   int transmit_with_tags(void const *samples, int noutput_items);
 
   // Sample-handling buffers
   int16_t *_16icbuf;              /**< raw samples to bladeRF */
   gr_complex *_32fcbuf;           /**< intermediate buffer for conversions */
 
+  std::atomic<bool> _cancel_for_switch{false};
   bool _in_burst;                 /**< are we currently in a burst? */
-  bool _running;                  /**< is the sink running? */
   bladerf_channel_layout _layout; /**< channel layout */
-
-  gr::thread::mutex d_mutex;      /**< mutex to protect set/work access */
 
   /* Scaling factor used when converting from float to int16_t */
   const float SCALING_FACTOR_SC16_Q11 = 2048.0f;

@@ -24,12 +24,14 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <vector>
 #include <boost/format.hpp>
 
 #include <libbladeRF.h>
+#include <gnuradio/block.h>
 
 #include "bladeRF/ranges.h"
 #include "arg_helpers.h"
@@ -86,6 +88,15 @@ typedef std::map<bladerf_channel, bladerf_trigger> bladerf_trigger_map;
     BLADERF_WARNING(message << ": " << bladerf_strerror(status));           \
   }                                                                         \
 
+#define CHECK_STATUS(operation)                                             \
+  do {                                                                      \
+    status = (operation);                                                   \
+    if (status != 0) {                                                       \
+      BLADERF_WARN_STATUS(status, #operation);                               \
+      goto failed;                                                          \
+    }                                                                       \
+  } while (0)
+
 /* Convenience macro for printing an informational message to stdout */
 #define BLADERF_INFO(message)                                               \
   {                                                                         \
@@ -112,8 +123,21 @@ public:
    * Public methods
    ****************************************************************************/
   bladerf_common();
+  ~bladerf_common();
 
 protected:
+  bool _dual_rx = false;
+  struct tx_playback {
+    std::mutex mutex;
+    std::chrono::steady_clock::time_point last;
+    bladerf_sample_rate rate = 0;
+    double assigned_tx_rate = 0;
+    double frames = 0;
+    bladerf_trigger_signal waiting_for_trigger = BLADERF_TRIGGER_INVALID;
+  };
+  tx_playback &playback() { return _cached->tx; }
+  std::mutex &transfer_mutex(bladerf_direction dir) { return _cached->transfers[dir]; }
+
   /*****************************************************************************
    * Protected methods
    ****************************************************************************/
@@ -156,6 +180,8 @@ protected:
    *                    ** Note: applies only to libbladeRF logging
    */
   void init(dict_t const &dict, bladerf_direction direction);
+  bool reserve_format(bladerf_direction direction);
+  bool release_format(bool retry = false);
 
   void init_bladerf1(dict_t const &dict, bladerf_direction direction);
   void init_bladerf2(dict_t const &dict, bladerf_direction direction);
@@ -191,9 +217,11 @@ protected:
 
   void setup_trigger(bladerf_channel ch, bladerf_trigger_signal signal,
                      bladerf_trigger_role role);
-  void disable_triggers();
+  int set_trigger_arm(bool arm);
+  void defer_tx_disarm();
+  void defer_disable(bladerf_channel channel);
 
-  void fire_trigger();
+  int fire_trigger();
 
 
   /* Set libbladeRF verbosity */
@@ -293,6 +321,12 @@ protected:
   bool _packed_pairs = false;
   bladerf_feature _feature;
 
+  bool _initializing = true;
+  bool _switching_antenna = false;
+  bool _trigger_master = false;
+  std::recursive_mutex d_mutex;
+  bool _running = false;
+  std::recursive_mutex _chanmap_mutex;
   bladerf_channel_map _chanmap; /**< map of antennas to channels */
   bladerf_channel_enable_map _enables;  /**< enabled channels */
   bladerf_trigger_map _triggers;     /**< trigger for */
@@ -330,10 +364,17 @@ private:
     bladerf_feature feature;
     bool feature_configured = false;
     std::weak_ptr<struct bladerf> handle;
+    bladerf_trigger_map pending_disarms;
+    unsigned int pending_disable = 0;
+    tx_playback tx;
+    std::mutex transfers[2];
   };
   cached_device *_cached = nullptr;
+  bool retry_cleanup();
+  bool legacy_host_tuning();
   void check_fpga_format();
   static std::list<cached_device> _devs;
+  static std::map<const bladerf_common *, bladerf_direction> _streams;
 };
 
 #endif

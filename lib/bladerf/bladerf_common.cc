@@ -29,10 +29,13 @@
 #endif
 
 #include <iomanip>
+#include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <sstream>
 #include <string>
+#include <thread>
 
 #include <boost/assign.hpp>
 #include <boost/format.hpp>
@@ -51,6 +54,7 @@ using namespace boost::assign;
 
 std::mutex bladerf_common::_devs_mutex;
 std::list<bladerf_common::cached_device> bladerf_common::_devs;
+std::map<const bladerf_common *, bladerf_direction> bladerf_common::_streams;
 
 /* name for system-wide gain (which is not its own libbladeRF gain stage) */
 static const char *SYSTEM_GAIN_NAME = "system";
@@ -146,8 +150,8 @@ bladerf_trigger_signal get_signal(const std::string & name)
 {
     return get_enum_value<bladerf_trigger_signal>(
     {
-        {"J71_4",BLADERF_TRIGGER_J71_4},
-        {"J51_1",BLADERF_TRIGGER_J51_1},
+        {"J71_4",BLADERF_TRIGGER_MINI_EXP_1},
+        {"J51_1",BLADERF_TRIGGER_MINI_EXP_1},
         {"MINI_EXP_1",BLADERF_TRIGGER_MINI_EXP_1},
         {"USER_0",BLADERF_TRIGGER_USER_0},
         {"USER_1",BLADERF_TRIGGER_USER_1},
@@ -326,6 +330,10 @@ void bladerf_common::init(dict_t const &dict, bladerf_direction direction)
   if (NULL == _dev) {
     BLADERF_THROW(boost::str(boost::format("Failed to get device handle for "
                   "'%s': _dev is NULL") % device_name));
+  }
+
+  if (!reserve_format(direction)) {
+    BLADERF_THROW("Stream already active or incompatible format on shared bladeRF");
   }
 
   /* Load a FPGA */
@@ -770,42 +778,88 @@ std::string bladerf_common::get_pmic_value(const std::string &reg_name)
 void bladerf_common::setup_trigger(bladerf_channel ch, bladerf_trigger_signal signal,
                                                      bladerf_trigger_role role)
 {
+    if (_is_tx(ch)) {
+        ch = BLADERF_CHANNEL_TX(0);
+    } else {
+        ch = BLADERF_CHANNEL_RX(0);
+    }
+    std::lock_guard<std::mutex> lock(_devs_mutex);
+    auto existing = _triggers.find(ch);
+    if (existing != _triggers.end()) {
+        if (existing->second.role != role || existing->second.signal != signal) {
+            BLADERF_THROW("Channels in one direction share a trigger; use the same role and signal");
+        }
+        return;
+    }
     auto status = bladerf_trigger_init(_dev.get(), ch, signal, &_triggers[ch]);
     if (status != 0) {
       BLADERF_THROW_STATUS(status, "bladerf_trigger_init failed");
     }
     _triggers[ch].role  = role;
-    // Arm the triggering functionality
-    status = bladerf_trigger_arm(_dev.get(), &_triggers[ch], true, 0, 0);
-    if (status != 0) {
-      BLADERF_THROW_STATUS(status, "bladerf_trigger_arm failed");
-    }
 }
 
-void bladerf_common::disable_triggers()
+int bladerf_common::set_trigger_arm(bool arm)
 {
-    for(auto & trigger: _triggers)
-    {
-        auto status = bladerf_trigger_arm(_dev.get(), &trigger.second, false, 0, 0);
-        if (status != 0) {
-            BLADERF_THROW_STATUS(status, "bladerf_trigger_arm failed");
-        }
-    }
-}
-
-void bladerf_common::fire_trigger()
-{
-    for(auto & trigger: _triggers)
-    {
-        if(trigger.second.role == BLADERF_TRIGGER_ROLE_MASTER)
-        {
-            auto status = bladerf_trigger_fire(_dev.get(), &trigger.second);
-            if (status != 0) {
-              BLADERF_THROW_STATUS(status, "bladerf_trigger_fire failed");
+    if (_triggers.empty()) return 0;
+    std::lock_guard<std::mutex> lock(_devs_mutex);
+    int status = 0;
+    const auto &local = _triggers.begin()->second;
+    if (!arm && _trigger_master && !BLADERF_CHANNEL_IS_TX(local.channel)) {
+        // The shared pin is level sensitive. Ungate a fired TX slave before releasing it.
+        for (const auto &entry : _streams) {
+            const auto *other = entry.first;
+            if (entry.second != BLADERF_TX || other->_dev != _dev || other->_triggers.empty())
+                continue;
+            auto slave = other->_triggers.begin()->second;
+            if (slave.role != BLADERF_TRIGGER_ROLE_SLAVE || slave.signal != local.signal) continue;
+            bool armed, fired, requested;
+            status = bladerf_trigger_state(_dev.get(), &slave, &armed, &fired, &requested,
+                                           nullptr, nullptr);
+            if (status == 0 && armed && fired) {
+                slave.role = BLADERF_TRIGGER_ROLE_DISABLED;
+                status = bladerf_trigger_arm(_dev.get(), &slave, false, 0, 0);
             }
-            return;
+            if (status != 0 && status != BLADERF_ERR_NODEV) {
+                _cached->pending_disarms[local.channel] = local;
+                return status;
+            }
         }
     }
+    for (auto &trigger : _triggers) {
+        auto config = trigger.second;
+        if (!arm) config.role = BLADERF_TRIGGER_ROLE_DISABLED;
+        int result = bladerf_trigger_arm(_dev.get(), &config, arm, 0, 0);
+        if (result != 0) {
+            if (!arm && result != BLADERF_ERR_NODEV) {
+                _cached->pending_disarms[config.channel] = config;
+            }
+            BLADERF_WARN_STATUS(result, "bladerf_trigger_arm failed");
+            status = result;
+            if (arm || result == BLADERF_ERR_NODEV) {
+                break;
+            }
+        }
+    }
+    return status;
+}
+
+int bladerf_common::fire_trigger()
+{
+    for (auto &trigger : _triggers) {
+        if (trigger.second.role == BLADERF_TRIGGER_ROLE_MASTER) {
+            const auto status = bladerf_trigger_fire(_dev.get(), &trigger.second);
+            if (status || BLADERF_CHANNEL_IS_TX(trigger.second.channel)) return status;
+            const auto fired = std::chrono::steady_clock::now();
+            auto &tx = playback();
+            std::lock_guard<std::mutex> lock(tx.mutex);
+            if (tx.waiting_for_trigger == trigger.second.signal) {
+                tx.last = fired;
+                tx.waiting_for_trigger = BLADERF_TRIGGER_INVALID;
+            }
+            return status;
+        }
+    }
+    return 0;
 }
 
 void bladerf_common::set_verbosity(std::string const &verbosity)
@@ -879,6 +933,8 @@ int bladerf_common::channel2rfport(bladerf_channel ch)
 bladerf_channel bladerf_common::chan2channel(bladerf_direction direction,
                                              size_t chan)
 {
+  std::lock_guard<std::recursive_mutex> guard(_chanmap_mutex);
+  if (chan >= _chanmap.size()) return BLADERF_CHANNEL_INVALID;
   for (bladerf_channel_map::value_type &i : _chanmap) {
     bladerf_channel ch = i.first;
     if (
@@ -1180,6 +1236,16 @@ bool bladerf_common::get_gain_mode(bladerf_channel ch)
   }
 
   return (gainmode != BLADERF_GAIN_MGC);
+}
+
+bool bladerf_common::legacy_host_tuning()
+{
+  if (get_board_type() != BOARD_TYPE_BLADERF_2) return false;
+  struct bladerf_version sdk{};
+  bladerf_version(&sdk);
+  if (_version_greater_or_equal(&sdk, 2, 7, 0)) return false;
+  bladerf_tuning_mode mode;
+  return bladerf_get_tuning_mode(_dev.get(), &mode) != 0 || mode != BLADERF_TUNING_MODE_FPGA;
 }
 
 double bladerf_common::set_gain(double gain, bladerf_channel ch)
@@ -1521,6 +1587,12 @@ bladerf_sptr bladerf_common::open(std::string const &device_name)
   return dev;
 }
 
+bladerf_common::~bladerf_common()
+{
+  _switching_antenna = false;
+  release_format();
+}
+
 void bladerf_common::check_fpga_format()
 {
   const bool packed = _format == BLADERF_FORMAT_SC16_Q11_PACKED;
@@ -1538,6 +1610,102 @@ void bladerf_common::check_fpga_format()
       BLADERF_THROW("SC8 requires bladeRF micro with FPGA >= 0.15.0");
     }
   }
+}
+
+bool bladerf_common::reserve_format(bladerf_direction direction)
+{
+  std::lock_guard<std::mutex> lock(_devs_mutex);
+  _trigger_master = !_triggers.empty() &&
+                    _triggers.begin()->second.role == BLADERF_TRIGGER_ROLE_MASTER;
+  for (const auto &entry : _streams) {
+    const auto *other = entry.first;
+    if (other == this || other->_dev != _dev) continue;
+    if (other->_initializing || entry.second == direction) return false;
+    if ((_dual_rx || other->_dual_rx) && legacy_host_tuning()) {
+      BLADERF_WARNING("Duplex with two RX channels and host tuning requires libbladeRF >= 2.7");
+      return false;
+    }
+    if (_trigger_master && other->_trigger_master) {
+      BLADERF_WARNING("Cannot drive the shared trigger pin from both RX and TX");
+      return false;
+    }
+    if (other->_format == _format) continue;
+    const auto timestamps = [](bladerf_format format) {
+      return format == BLADERF_FORMAT_SC16_Q11_META || format == BLADERF_FORMAT_SC8_Q7_META;
+    };
+    if (get_board_type() == BOARD_TYPE_BLADERF_2 ||
+        timestamps(other->_format) != timestamps(_format)) {
+      return false;
+    }
+  }
+  if (!retry_cleanup()) return false;
+  if (!_initializing) {
+    try {
+      check_fpga_format();
+    } catch (const std::runtime_error &error) {
+      BLADERF_WARNING(error.what());
+      return false;
+    }
+  }
+  if (_trigger_master) {
+    const auto opposite = direction == BLADERF_TX ? BLADERF_CHANNEL_RX(0) : BLADERF_CHANNEL_TX(0);
+    const auto signal = _triggers.begin()->second.signal;
+    struct bladerf_trigger trigger{};
+    const auto status = bladerf_trigger_init(_dev.get(), opposite, signal, &trigger);
+    if (status != 0 || trigger.role == BLADERF_TRIGGER_ROLE_MASTER) {
+      BLADERF_WARNING("Cannot confirm the other direction has released the trigger pin");
+      return false;
+    }
+  }
+  _streams[this] = direction;
+  return true;
+}
+
+void bladerf_common::defer_tx_disarm()
+{
+  std::lock_guard<std::mutex> lock(_devs_mutex);
+  auto trigger = _triggers.begin()->second;
+  trigger.role = BLADERF_TRIGGER_ROLE_DISABLED;
+  _cached->pending_disarms[trigger.channel] = trigger;
+}
+
+void bladerf_common::defer_disable(bladerf_channel channel)
+{
+  std::lock_guard<std::mutex> lock(_devs_mutex);
+  _cached->pending_disable |= 1u << channel;
+}
+
+bool bladerf_common::retry_cleanup()
+{
+  auto &mask = _cached->pending_disable;
+  for (unsigned int channel = 0; mask >> channel; ++channel) {
+    if (!(mask & (1u << channel))) continue;
+    int status = bladerf_enable_module(_dev.get(), channel, false);
+    if (status == 0 || status == BLADERF_ERR_NODEV) mask &= ~(1u << channel);
+  }
+  if (mask) return false;
+  auto &pending = _cached->pending_disarms;
+  while (!pending.empty()) {
+    auto entry = pending.begin();
+    if (entry->second.role == BLADERF_TRIGGER_ROLE_MASTER) {
+      for (const auto &stream : _streams) {
+        if (stream.second == BLADERF_TX && stream.first->_dev == _dev) return false;
+      }
+      entry->second.role = BLADERF_TRIGGER_ROLE_DISABLED;
+    }
+    int status = bladerf_trigger_arm(_dev.get(), &entry->second, false, 0, 0);
+    if (status != 0 && status != BLADERF_ERR_NODEV) return false;
+    pending.erase(entry);
+  }
+  return true;
+}
+
+bool bladerf_common::release_format(bool retry)
+{
+  if (_switching_antenna) return true;
+  std::lock_guard<std::mutex> lock(_devs_mutex);
+  _streams.erase(this);
+  return !retry || retry_cleanup();
 }
 
 void bladerf_common::close(void *dev)

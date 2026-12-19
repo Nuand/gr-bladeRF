@@ -47,9 +47,9 @@ if(BUILD_TESTING AND UNIX AND NOT APPLE)
         ${Volk_INCLUDE_DIRS})
     target_link_libraries(qa_bladerf_lifecycle gnuradio-bladeRF
         gnuradio::gnuradio-blocks ${LIBBLADERF_LIBRARIES} ${Volk_LIBRARIES})
-    foreach(test options formats shared shared-feature rx-start tx-start
+    foreach(test options formats scheduler tx-scheduler shared shared-feature rx-start tx-start
             rx-stop tx-stop rx-stop-error tx-stop-error rx-work tx-work rx-partial
-            bandwidth samples
+            rx-scheduler-stop tx-scheduler-stop bandwidth samples
             trigger-init rx-trigger tx-trigger tx-clipping tx-spectrum trigger-layout
             feature-compatibility timeouts pmic)
         add_test(NAME bladerf.${test} COMMAND qa_bladerf_lifecycle ${test})
