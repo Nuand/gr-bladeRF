@@ -707,6 +707,26 @@ int bladerf_sync_tx(struct bladerf *, const void *samples, unsigned int count,
 }
 }
 
+template<class Block>
+static bool check_maximum_rate(Block &block) {
+  const auto saved = runtime_version;
+  at_maximum = true;
+  bool ok = true;
+  for (int minor : {6, 7}) {
+    runtime_version.minor = minor;
+    try {
+      ok &= block.set_sample_rate(std::nextafter(61440000., 61440001.)) == 61440000;
+    } catch (const std::runtime_error &) { ok = false; }
+    try {
+      ok &= block.set_sample_rate(61440000.5) == 61440000 && minor == 6;
+    } catch (const std::runtime_error &) { ok &= minor == 7; }
+  }
+  at_maximum = false;
+  runtime_version = saved;
+  if (!ok) std::cerr << "micro maximum differs from the encoded rate" << std::endl;
+  return ok;
+}
+
 int main(int argc, char **argv) {
   if (argc != 2) {
     return 2;
@@ -1148,6 +1168,34 @@ int main(int argc, char **argv) {
         std::cout << format << " tagged samples " << captured_samples.size() / 2 << std::endl;
         failures += captured_samples != expected || burst_starts != 3 || burst_ends != 3 || enabled != 0;
       }
+    } else if (test == "tx-rate") {
+      auto tx = make_bladerf_sink_c("bladerf=0,numchan=1,feature=default");
+      if (!tx->start()) return 1;
+      failures += !check_maximum_rate(*tx);
+      std::vector<gr_complex> samples(4096);
+      gr_vector_const_void_star in{samples.data()};
+      gr_vector_void_star out;
+      pause_rate_transfer = true;
+      auto send = std::async(std::launch::async, [&] { return tx->work(4096, in, out); });
+      transfer_admitted.get_future().wait();
+      auto fast = std::async(std::launch::async, [&] {
+        try {
+          tx->set_sample_rate(100e6);
+          return false;
+        } catch (const std::runtime_error &) {}
+        return check_maximum_rate(*tx) && tx->set_sample_rate(3000000) == 3000000 &&
+               tx->set_sample_rate(3000000.5) == 3000000;
+      });
+      const auto ready = fast.wait_for(std::chrono::milliseconds(200));
+      auto rate = std::async(std::launch::async, [&] { return tx->set_sample_rate(2000000); });
+      const auto changing = rate.wait_for(std::chrono::milliseconds(50));
+      resume_rate_transfer.set_value();
+      if (!fast.get() || ready != std::future_status::ready) {
+        std::cerr << "unchanged or invalid TX rate blocked on samples" << std::endl;
+        ++failures;
+      }
+      failures += send.get() != 4096 || changing != std::future_status::timeout;
+      failures += rate.get() != 2000000 || !tx->stop();
     } else if (test == "tx-tag-error") {
       for (unsigned fail : {1u, 2u}) {
         gr::tag_t sob{}, eob{};
