@@ -336,25 +336,48 @@ void bladerf_common::init(dict_t const &dict, bladerf_direction direction)
     BLADERF_THROW("Stream already active or incompatible format on shared bladeRF");
   }
 
-  /* Load a FPGA */
-  if (dict.count("fpga")) {
-    if ((dict.count("fpga-reload") == 0 || _get(dict,"fpga-reload") == "False") &&
-        bladerf_is_fpga_configured(_dev.get()) == 1) {
-
-      BLADERF_WARNING("FPGA is already loaded. Set fpga-reload=False to force a "
-                      "reload.");
+  std::string fpga = _get(dict, "fpga");
+  while (!fpga.empty() && (fpga.back() == '\r' || fpga.back() == '\n')) {
+    fpga.pop_back();
+  }
+  const auto reload = _get(dict, "fpga-reload");
+  const bool force_reload = dict.count("fpga-reload") && reload != "False" &&
+                            reload != "false" && reload != "0";
+  if (force_reload && fpga.empty()) {
+    BLADERF_THROW("FPGA reload requires an FPGA image path");
+  }
+  if (!fpga.empty()) {
+    if (!force_reload && bladerf_is_fpga_configured(_dev.get()) == 1) {
+      BLADERF_WARNING("FPGA is already loaded. Set fpga-reload=True to force a reload.");
     } else {
-      std::string fpga = _get(dict, "fpga");
+      if (fpga.compare(0, 2, "~/") == 0) {
+        const char *home = std::getenv("HOME");
+        if (!home || !*home) {
+          BLADERF_THROW("HOME is unset. Provide an absolute FPGA image path");
+        }
+        fpga.replace(0, 1, home);
+      }
 
+      {
+        std::lock_guard<std::mutex> lock(_devs_mutex);
+        for (const auto &stream : _streams) {
+          if (stream.first != this && stream.first->_dev == _dev)
+            BLADERF_THROW("Stop all streams before reloading the FPGA");
+        }
+      }
       BLADERF_INFO("Loading FPGA bitstream from " << fpga);
 
-      status = bladerf_load_fpga(_dev.get(), fpga.c_str());
-      if (status != 0) {
-        BLADERF_WARNING("Could not load FPGA bitstream: "
-                        << bladerf_strerror(status));
-      } else {
-        BLADERF_INFO("The FPGA bitstream was loaded successfully");
+      {
+        auto &tx = playback();
+        std::lock_guard<std::mutex> lock(tx.mutex);
+        tx.assigned_tx_rate = 0;
+        tx.rate = 0;
+        status = bladerf_load_fpga(_dev.get(), fpga.c_str());
       }
+      if (status != 0) {
+        BLADERF_THROW_STATUS(status, ("Could not load FPGA bitstream from " + fpga));
+      }
+      BLADERF_INFO("The FPGA bitstream was loaded successfully");
     }
   }
 
