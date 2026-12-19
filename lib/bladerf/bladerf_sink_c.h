@@ -132,6 +132,8 @@ private:
   size_t _buffer_fill = 0;
   bool _extra_tail_frame = false;
   std::atomic<bool> _cancel_for_switch{false};
+  bool _continuous_metadata = false;
+  bool _warned_untagged = false;
   bool _in_burst;                 /**< are we currently in a burst? */
   bladerf_channel_layout _layout; /**< channel layout */
 

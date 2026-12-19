@@ -77,6 +77,10 @@ bladerf_sink_c::bladerf_sink_c(const std::string &args) :
 {
   setup_blade_messaging();
   dict_t dict = params_to_dict(args);
+  if (dict.count("metadata") && dict.at("metadata") == "continuous") {
+    _continuous_metadata = true;
+    dict["metadata"] = "True";
+  }
 
   /* Perform src/sink agnostic initializations */
   init(dict, BLADERF_TX);
@@ -171,6 +175,7 @@ bool bladerf_sink_c::start()
     return false;
   }
   _in_burst = false;
+  _warned_untagged = false;
 
   _running = true;
   _buffer_fill = 0;
@@ -267,6 +272,20 @@ bool bladerf_sink_c::stop()
   if (pending > 0 && (tx.frames > 0 || _in_burst)) pending = slave_pending();
   if (pending < 0 && pending != BLADERF_ERR_NODEV &&
       tx.waiting_for_trigger == BLADERF_TRIGGER_INVALID) pending = 0;
+  if (_continuous_metadata && _in_burst && !pending && status != BLADERF_ERR_NODEV) {
+    lock.unlock();
+    const uint32_t zeros[8]{};
+    const unsigned tail = 4 * num_streams(_layout);
+    bladerf_metadata meta{};
+    meta.flags = BLADERF_META_FLAG_TX_BURST_END;
+    status = bladerf_sync_tx(_dev.get(), zeros, tail, &meta, _stream_timeout);
+    account_tx(status, tail, true);
+    lock.lock();
+    if (status != 0) {
+      BLADERF_WARN_STATUS(status, "Failed to finish continuous TX");
+      success = false;
+    }
+  }
   if (!pending && status != BLADERF_ERR_NODEV && tx.frames > 0) {
     bladerf_rational_rate rate{};
     const int result = bladerf_get_rational_sample_rate(_dev.get(), BLADERF_CHANNEL_TX(0), &rate);
@@ -350,7 +369,7 @@ int bladerf_sink_c::work(int noutput_items,
   const bool metadata = _format == BLADERF_FORMAT_SC16_Q11_META ||
                         _format == BLADERF_FORMAT_SC8_Q7_META;
   std::lock_guard<std::mutex> transfer(transfer_mutex(BLADERF_TX));
-  if (!metadata) guard.unlock();
+  if (!metadata || _continuous_metadata) guard.unlock();
 
   const size_t frames = std::min<size_t>(noutput_items, _samples_per_buffer / nstreams);
   const int sample_count = frames * nstreams;
@@ -384,7 +403,15 @@ int bladerf_sink_c::work(int noutput_items,
   }
 
   // transmit the samples from the temp buffer
-  if (metadata) {
+  if (_continuous_metadata) {
+    bladerf_metadata meta{};
+    if (!_in_burst) {
+      meta.flags = BLADERF_META_FLAG_TX_NOW | BLADERF_META_FLAG_TX_BURST_START;
+    }
+    status = bladerf_sync_tx(_dev.get(), _16icbuf, sample_count, &meta, _stream_timeout);
+    _in_burst = status == 0;
+    account_tx(status, sample_count);
+  } else if (metadata) {
     status = transmit_with_tags(_16icbuf, sample_count);
   } else {
     status = bladerf_sync_tx(_dev.get(), static_cast<void const *>(_16icbuf),
@@ -452,6 +479,11 @@ int bladerf_sink_c::transmit_with_tags(void const *samples,
   get_tags_in_window(tags, 0, 0, noutput_items / channels);
 
   if (tags.empty() && !_in_burst) {
+    if (!_warned_untagged) {
+      BLADERF_WARNING("Dropping samples outside a TX burst. Provide tx_sob and tx_eob "
+                      "tags on input 0 or select Continuous metadata for an untagged stream.");
+      _warned_untagged = true;
+    }
     return 0;
   }
 
@@ -677,7 +709,7 @@ std::string bladerf_sink_c::set_antenna(const std::string &antenna,
                                         size_t chan)
 {
   std::unique_lock<std::recursive_mutex> guard(d_mutex);
-  if (_running && _in_burst && antenna != get_antenna(chan)) {
+  if (_running && !_continuous_metadata && _in_burst && antenna != get_antenna(chan)) {
     BLADERF_THROW("Cannot change the TX antenna during a burst");
   }
   auto *active = _running ? this : nullptr;
