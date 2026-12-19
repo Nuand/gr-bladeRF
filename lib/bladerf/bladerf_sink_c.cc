@@ -642,13 +642,16 @@ bool bladerf_sink_c::get_gain_mode(size_t chan)
 
 double bladerf_sink_c::set_gain(double gain, size_t chan)
 {
+  std::lock_guard<std::recursive_mutex> guard(_chanmap_mutex);
   return bladerf_common::set_gain(gain, chan2channel(BLADERF_TX, chan));
 }
 
 double bladerf_sink_c::set_gain(double gain, const std::string &name,
                                 size_t chan)
 {
-  return bladerf_common::set_gain(gain, name, chan2channel(BLADERF_TX, chan));
+  std::lock_guard<std::recursive_mutex> guard(_chanmap_mutex);
+  const auto ch = chan2channel(BLADERF_TX, chan);
+  return bladerf_common::set_gain(gain, name, ch);
 }
 
 double bladerf_sink_c::get_gain(size_t chan)
@@ -658,7 +661,11 @@ double bladerf_sink_c::get_gain(size_t chan)
 
 double bladerf_sink_c::get_gain(const std::string &name, size_t chan)
 {
-  return bladerf_common::get_gain(name, chan2channel(BLADERF_TX, chan));
+  std::lock_guard<std::recursive_mutex> guard(_chanmap_mutex);
+  const auto ch = chan2channel(BLADERF_TX, chan);
+  if (!_running && name == "dsa" && get_board_type() == BOARD_TYPE_BLADERF_2)
+    return bladerf_common::get_gain(ch) - std::round(bladerf_common::get_gain_range(ch).stop());
+  return bladerf_common::get_gain(name, ch);
 }
 
 std::vector<std::string> bladerf_sink_c::get_antennas(size_t chan)

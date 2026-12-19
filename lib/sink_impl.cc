@@ -131,12 +131,13 @@ namespace gr {
 
     bool sink_impl::set_gain_mode(bool automatic, size_t chan)
     {
+        std::lock_guard<std::mutex> lock(control_mutex_);
         return gain_mode_.set_if_not_equal(automatic,chan,get_num_channels(),
                                            [this, automatic, chan]
         {
             bool mode = device_->set_gain_mode(automatic,chan);
-            if(!automatic)
-                device_->set_gain(gain_[chan], chan);
+            if (!automatic && gain_targets_.count(chan))
+                device_->set_gain(gain_targets_.at(chan), chan);
             return mode;
         });
     }
@@ -149,17 +150,20 @@ namespace gr {
 
     double sink_impl::set_gain(double gain, size_t chan)
     {
-        return gain_.set_if_not_equal(gain,chan, get_num_channels(),
-                                      [this,&gain,chan]
-        {
-            return device_->set_gain(gain,chan);
-        });
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        if (chan >= get_num_channels()) return 0;
+        const auto actual = device_->set_gain(gain, chan);
+        gain_targets_[chan] = gain;
+        return actual;
     }
 
     double sink_impl::set_gain(double gain, const std::string &name, size_t chan)
     {
-        return chan < get_num_channels() ?
-                    device_->set_gain(gain,name,chan) : 0;
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        if (chan >= get_num_channels()) return 0;
+        const auto actual = device_->set_gain(gain, name, chan);
+        gain_targets_.erase(chan);
+        return actual;
     }
 
     double sink_impl::get_gain(size_t chan)
@@ -171,7 +175,7 @@ namespace gr {
     double sink_impl::get_gain(const std::string &name, size_t chan)
     {
         return chan < get_num_channels() ?
-                    device_->get_gain(chan) : 0;
+                    device_->get_gain(name, chan) : 0;
     }
 
     double sink_impl::set_if_gain(double gain, size_t chan)
@@ -223,6 +227,7 @@ namespace gr {
 
     double sink_impl::set_bandwidth(double bandwidth, size_t chan)
     {
+        std::lock_guard<std::mutex> lock(control_mutex_);
         return bandwidth_.set_if_not_equal(bandwidth, chan,
                                            get_num_channels(),
                                            [this, bandwidth, chan]

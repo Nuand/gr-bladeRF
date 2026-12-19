@@ -9,6 +9,7 @@
 #define INCLUDED_BLADERF_SOURCE_IMPL_H
 
 #include <bladeRF/source.h>
+#include <mutex>
 #include "bladerf/bladerf_source_c.h"
 #include "channel_store.h"
 
@@ -20,10 +21,10 @@ namespace gr {
      private:
       bladerf_source_c_sptr device_;
       double sample_rate_;
+      std::mutex control_mutex_;
 
       channel_store<double> center_freq_;
       channel_store<double> freq_corr_;
-      channel_store<double> gain_;
       channel_store<double> if_gain_;
       channel_store<double> bb_gain_;
       channel_store<std::string> antenna_;

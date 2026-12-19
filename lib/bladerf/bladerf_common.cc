@@ -1284,7 +1284,10 @@ gr::bladeRF::gain_range_t bladerf_common::get_gain_range(std::string const &name
                          "range for stage '%s'") % name));
   }
 
-  return gr::bladeRF::gain_range_t(range->min, range->max, range->step);
+  const double scale = range->scale == 0.001f ? 0.001 : range->scale;
+  return gr::bladeRF::gain_range_t(range->min * scale,
+                                  range->max * scale,
+                                  range->step * scale);
 #endif
 }
 
@@ -1361,11 +1364,20 @@ double bladerf_common::set_gain(double gain,
   }
 #else
 
+  auto db = static_cast<bladerf_gain>(std::round(gain));
   if (name == SYSTEM_GAIN_NAME) {
-    status = bladerf_set_gain(_dev.get(), ch, static_cast<int>(gain));
+    if (db < -23 && BLADERF_CHANNEL_IS_TX(ch) && !_running && legacy_host_tuning()) {
+      BLADERF_WARNING("Limiting TX gain to -23 dB to allow unmute with libbladeRF < 2.7");
+      db = -23;
+    }
+    status = bladerf_set_gain(_dev.get(), ch, db);
+  } else if (name == "dsa" && ch != BLADERF_CHANNEL_INVALID && BLADERF_CHANNEL_IS_TX(ch) &&
+             !_running && get_board_type() == BOARD_TYPE_BLADERF_2) {
+    // Only the system gain setter updates the attenuation saved for unmute.
+    const auto offset = std::round(get_gain_range(ch).stop());
+    return set_gain(db + offset, ch) - offset;
   } else {
-    status = bladerf_set_gain_stage(_dev.get(), ch, name.c_str(),
-                                    static_cast<int>(gain));
+    status = bladerf_set_gain_stage(_dev.get(), ch, name.c_str(), db);
   }
 #endif
 
@@ -1379,7 +1391,7 @@ double bladerf_common::set_gain(double gain,
                          "gain for stage '%s'") % name));
   }
 
-  return get_gain(name, ch);
+  return get_gain(name, ch, status == 0);
 }
 
 double bladerf_common::get_gain(bladerf_channel ch)
@@ -1387,7 +1399,7 @@ double bladerf_common::get_gain(bladerf_channel ch)
   return get_gain(SYSTEM_GAIN_NAME, ch);
 }
 
-double bladerf_common::get_gain(std::string const &name, bladerf_channel ch)
+double bladerf_common::get_gain(std::string const &name, bladerf_channel ch, bool required)
 {
   int status;
   int g = 0;
@@ -1415,6 +1427,9 @@ double bladerf_common::get_gain(std::string const &name, bladerf_channel ch)
 
   /* Check for errors */
   if (status != 0) {
+    if (required) {
+      BLADERF_THROW_STATUS(status, "Failed to read back gain");
+    }
     BLADERF_WARN_STATUS(status, boost::str(boost::format("Could not get gain "
                          "for stage '%s'") % name));
   }

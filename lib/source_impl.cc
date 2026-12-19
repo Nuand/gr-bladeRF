@@ -160,6 +160,7 @@ namespace gr {
 
     bool source_impl::set_gain_mode(bool automatic, size_t chan)
     {
+        std::lock_guard<std::mutex> lock(control_mutex_);
         return device_->set_gain_mode(automatic,chan);
     }
 
@@ -171,17 +172,16 @@ namespace gr {
 
     double source_impl::set_gain(double gain, size_t chan)
     {
-        return gain_.set_if_not_equal(gain,chan, get_num_channels(),
-                                      [this,&gain,chan]
-        {
-            return device_->set_gain(gain,chan);
-        });
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        if (chan >= get_num_channels()) return 0;
+        return device_->set_gain(gain, chan);
     }
 
     double source_impl::set_gain(double gain, const std::string & name, size_t chan)
     {
-        return chan < get_num_channels() ?
-                    device_->set_gain(gain,name,chan) : 0;
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        if (chan >= get_num_channels()) return 0;
+        return device_->set_gain(gain, name, chan);
     }
 
     double source_impl::get_gain(size_t chan)
@@ -314,6 +314,7 @@ namespace gr {
 
     double source_impl::set_bandwidth(double bandwidth, size_t chan)
     {
+        std::lock_guard<std::mutex> lock(control_mutex_);
         return bandwidth_.set_if_not_equal(bandwidth, chan,
                                            get_num_channels(),
                                            [this, bandwidth, chan]

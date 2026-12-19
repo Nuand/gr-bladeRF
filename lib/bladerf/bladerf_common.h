@@ -279,7 +279,7 @@ protected:
   /* Get the overall gain value on channel ch */
   double get_gain(bladerf_channel ch);
   /* Get the gain of stage 'name' on channel ch */
-  double get_gain(std::string const &name, bladerf_channel ch);
+  double get_gain(std::string const &name, bladerf_channel ch, bool required = false);
 
   /* Get the list of antennas supported by a channel */
   std::vector<std::string> get_antennas(bladerf_direction dir);

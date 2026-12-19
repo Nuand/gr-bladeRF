@@ -2,6 +2,8 @@
 #define INCLUDED_BLADERF_SINK_IMPL_H
 
 #include <bladeRF/sink.h>
+#include <map>
+#include <mutex>
 #include <bladerf/bladerf_sink_c.h>
 #include "channel_store.h"
 
@@ -12,10 +14,11 @@ namespace gr {
     {
      private:
         bladerf_sink_c_sptr device_;
+        std::mutex control_mutex_;
         channel_store<double> center_freq_;
         channel_store<double> freq_corr_;
         channel_store<bool> gain_mode_;
-        channel_store<double> gain_;
+        std::map<size_t, double> gain_targets_;
         channel_store<double> if_gain_;
         channel_store<double> bb_gain_;
         channel_store<std::string> antenna_;
