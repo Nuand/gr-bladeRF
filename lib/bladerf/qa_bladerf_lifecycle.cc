@@ -774,6 +774,34 @@ int main(int argc, char **argv) {
           failures += !rejected || opens != opened;
         }
       }
+    } else if (test == "pmic") {
+      for (bool tx : {false, true}) {
+        {
+          auto tb = gr::make_top_block("bladeRF PMIC forwarding");
+          gr::hier_block2_sptr block;
+          const std::string args = "bladerf=0,numchan=1,feature=default";
+          if (tx) {
+            block = gr::bladeRF::sink::make(args);
+            tb->connect(gr::blocks::null_source::make(sizeof(gr_complex)), 0, block, 0);
+          } else {
+            block = gr::bladeRF::source::make(args);
+            tb->connect(block, 0, gr::blocks::null_sink::make(sizeof(gr_complex)), 0);
+          }
+          const auto reg = pmt::mp("CONFIGURATION");
+          auto request = gr::blocks::message_strobe::make(reg, 10);
+          auto replies = gr::blocks::message_debug::make();
+          tb->msg_connect(request, "strobe", block, "pmic_in");
+          tb->msg_connect(block, "pmic_out", replies, "store");
+          tb->start();
+          const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+          while (!replies->num_messages() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+          tb->stop();
+          tb->wait();
+          failures += !replies->num_messages() || pmt::car(replies->get_message(0)) != reg;
+        }
+        failures += opens != closes || enabled != 0;
+      }
     } else if (test == "shared-feature") {
       for (bool tx_first : {true, false}) {
         feature_status = BLADERF_ERR_IO;
