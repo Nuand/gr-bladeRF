@@ -50,7 +50,7 @@ if(BUILD_TESTING AND UNIX AND NOT APPLE)
     foreach(test options fpga-reload formats scheduler tx-scheduler shared shared-feature rx-start tx-start
             rx-stop tx-stop rx-stop-error tx-stop-error rx-work tx-work rx-partial
             rx-scheduler-stop tx-scheduler-stop bandwidth samples tx-metadata
-            trigger-init trigger-master rx-trigger tx-trigger tx-tag-lanes tx-tag-error tx-drain tx-rate tx-clipping tx-spectrum trigger-layout
+            trigger-init trigger-master rx-trigger tx-trigger tx-tag-lanes tx-tag-error tx-drain tx-rate classic-rate tx-clipping tx-spectrum trigger-layout
             feature-compatibility timeouts pmic)
         add_test(NAME bladerf.${test} COMMAND qa_bladerf_lifecycle ${test})
         set_tests_properties(bladerf.${test} PROPERTIES TIMEOUT 10)

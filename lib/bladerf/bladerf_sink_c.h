@@ -121,12 +121,16 @@ public:
 
 private:
   int slave_pending();
+  void account_tx(int status, size_t samples, bool flush = false);
   int transmit_with_tags(void const *samples, int noutput_items);
 
   // Sample-handling buffers
   int16_t *_16icbuf;              /**< raw samples to bladeRF */
   gr_complex *_32fcbuf;           /**< intermediate buffer for conversions */
 
+  size_t _native_samples = 0;
+  size_t _buffer_fill = 0;
+  bool _extra_tail_frame = false;
   std::atomic<bool> _cancel_for_switch{false};
   bool _in_burst;                 /**< are we currently in a burst? */
   bladerf_channel_layout _layout; /**< channel layout */

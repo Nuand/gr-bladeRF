@@ -173,6 +173,29 @@ bool bladerf_sink_c::start()
   _in_burst = false;
 
   _running = true;
+  _buffer_fill = 0;
+  {
+    size_t alignment_samples = 2048;
+    if (_format == BLADERF_FORMAT_SC8_Q7 || _format == BLADERF_FORMAT_SC8_Q7_META)
+      alignment_samples = 4096;
+    if (_format == BLADERF_FORMAT_SC16_Q11_PACKED) {
+      struct bladerf_version fw{};
+      if (bladerf_fw_version(_dev.get(), &fw) != 0 || fw.major > 2 || fw.minor >= 5)
+        alignment_samples = 8192;
+    }
+    const auto chunks = (_samples_per_buffer + alignment_samples - 1) / alignment_samples;
+    _native_samples = chunks * alignment_samples;
+    if (_format == BLADERF_FORMAT_SC16_Q11_META || _format == BLADERF_FORMAT_SC8_Q7_META) {
+      struct bladerf_version fw{}, sdk{};
+      CHECK_STATUS(bladerf_fw_version(_dev.get(), &fw));
+      bladerf_version(&sdk);
+      _extra_tail_frame = num_streams(_layout) == 2 &&
+                          (sdk.major > 2 || (sdk.major == 2 && sdk.minor >= 7));
+      size_t message = fw.major > 2 || (fw.major == 2 && fw.minor >= 5) ? 8192 : 2048;
+      if (bladerf_device_speed(_dev.get()) == BLADERF_DEVICE_SPEED_HIGH) message /= 2;
+      _native_samples -= _native_samples * 16 / message;
+    }
+  }
   _16icbuf = reinterpret_cast<int16_t *>(
       volk_malloc(2 * _samples_per_buffer * sizeof(int16_t), alignment));
   _32fcbuf = reinterpret_cast<gr_complex *>(
@@ -193,6 +216,17 @@ bool bladerf_sink_c::start()
     }
   }
   CHECK_STATUS(fire_trigger());
+  {
+    auto &tx = playback();
+    std::lock_guard<std::mutex> lock(tx.mutex);
+    tx.frames = 0;
+    bladerf_rational_rate rate{};
+    if (bladerf_get_rational_sample_rate(_dev.get(), BLADERF_CHANNEL_TX(0), &rate) == 0)
+      tx.rate = rate.integer;
+    tx.waiting_for_trigger = BLADERF_TRIGGER_INVALID;
+    if (!_triggers.empty() && !_trigger_master)
+      tx.waiting_for_trigger = _triggers.begin()->second.signal;
+  }
   return true;
 
 failed:
@@ -228,6 +262,34 @@ bool bladerf_sink_c::stop()
   std::lock_guard<std::mutex> transfer(transfer_mutex(BLADERF_TX));
   _cancel_for_switch = false;
   bool success = status == 0 || status == BLADERF_ERR_NODEV;
+  auto &tx = playback();
+  std::unique_lock<std::mutex> lock(tx.mutex);
+  if (pending > 0 && (tx.frames > 0 || _in_burst)) pending = slave_pending();
+  if (pending < 0 && pending != BLADERF_ERR_NODEV &&
+      tx.waiting_for_trigger == BLADERF_TRIGGER_INVALID) pending = 0;
+  if (!pending && status != BLADERF_ERR_NODEV && tx.frames > 0) {
+    bladerf_rational_rate rate{};
+    const int result = bladerf_get_rational_sample_rate(_dev.get(), BLADERF_CHANNEL_TX(0), &rate);
+    if (result != 0 || !rate.integer) rate.integer = tx.rate;
+    if (result != BLADERF_ERR_NODEV && !rate.integer) {
+      BLADERF_WARNING("Cannot verify queued TX playback without a sample rate");
+      success = false;
+    } else if (result != BLADERF_ERR_NODEV) {
+      const auto frames = uint64_t(tx.frames);
+      if (tx.waiting_for_trigger != BLADERF_TRIGGER_INVALID) tx.last = std::chrono::steady_clock::now();
+      const auto drain_ms = 2 + (1000 * frames + rate.integer - 1) / rate.integer;
+      const auto end = tx.last + std::chrono::milliseconds(drain_ms);
+      const auto limit = std::chrono::steady_clock::now() +
+                         std::chrono::milliseconds(std::max(3000u, _stream_timeout));
+      std::this_thread::sleep_until(std::min(end, limit));
+      if (std::chrono::steady_clock::now() < end) {
+        BLADERF_WARNING("Timed out waiting for queued TX samples");
+        success = false;
+      }
+    }
+  }
+  tx.frames = 0;
+  lock.unlock();
   if (_trigger_master) {
     status = set_trigger_arm(false);
     if (status != 0 && status != BLADERF_ERR_NODEV) success = false;
@@ -327,6 +389,7 @@ int bladerf_sink_c::work(int noutput_items,
   } else {
     status = bladerf_sync_tx(_dev.get(), static_cast<void const *>(_16icbuf),
                              sample_count, NULL, _stream_timeout);
+    account_tx(status, sample_count);
   }
 
   if (status != 0) {
@@ -335,6 +398,34 @@ int bladerf_sink_c::work(int noutput_items,
     return WORK_DONE;
   }
   return frames;
+}
+
+void bladerf_sink_c::account_tx(int status, size_t samples, bool flush)
+{
+  // A timeout can follow a submitted buffer without reporting its sample count.
+  if (status != 0 && status != BLADERF_ERR_TIMEOUT) return;
+  _buffer_fill += samples;
+  if (flush) _buffer_fill += _native_samples - 1;
+  const size_t submitted = _buffer_fill - _buffer_fill % _native_samples;
+  _buffer_fill = flush ? 0 : _buffer_fill % _native_samples;
+  if (!submitted) return;
+
+  auto &tx = playback();
+  std::lock_guard<std::mutex> lock(tx.mutex);
+  if (!tx.rate) {
+    bladerf_rational_rate rate{};
+    if (!bladerf_get_rational_sample_rate(_dev.get(), BLADERF_CHANNEL_TX(0), &rate))
+      tx.rate = rate.integer;
+  }
+  const auto now = std::chrono::steady_clock::now();
+  const std::chrono::duration<double> elapsed = now - tx.last;
+  if (tx.waiting_for_trigger != BLADERF_TRIGGER_INVALID) {
+    if (!slave_pending()) tx.waiting_for_trigger = BLADERF_TRIGGER_INVALID;
+  } else {
+    tx.frames -= elapsed.count() * tx.rate;
+  }
+  tx.frames = std::max(0.0, tx.frames) + submitted / num_streams(_layout);
+  tx.last = now;
 }
 
 int bladerf_sink_c::transmit_with_tags(void const *samples,
@@ -426,6 +517,7 @@ int bladerf_sink_c::transmit_with_tags(void const *samples,
         break;
       }
 
+      account_tx(status, count);
       if (status != 0) return status;
 
       /* TODO: libbladeRF should now take care of this for us,
@@ -440,6 +532,13 @@ int bladerf_sink_c::transmit_with_tags(void const *samples,
       status = bladerf_sync_tx(_dev.get(), static_cast<void const *>(zeros),
                                4, &meta, _stream_timeout);
 
+      size_t tail = 4;
+      if (_extra_tail_frame && (_buffer_fill + tail) % _native_samples == 0) {
+        const size_t bytes = _format == BLADERF_FORMAT_SC16_Q11_META ? 4 : 2;
+        const auto *last = static_cast<const uint8_t *>(samples) + (end_idx + 1 - channels) * bytes;
+        if (std::memcmp(last, zeros, channels * bytes) != 0) tail += channels;
+      }
+      account_tx(status, tail, true);
       if (status != 0) {
         BLADERF_DEBUG("Failed to send zero samples to flush EOB");
         return status;
@@ -465,6 +564,7 @@ int bladerf_sink_c::transmit_with_tags(void const *samples,
                               static_cast<void const *>(&((int16_t *)samples)[2 * start_idx]),
                               count, &meta, _stream_timeout);
     }
+    account_tx(status, count);
   }
 
   return status;

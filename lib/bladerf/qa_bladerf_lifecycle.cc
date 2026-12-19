@@ -1197,6 +1197,76 @@ int main(int argc, char **argv) {
       }
       failures += send.get() != 4096 || changing != std::future_status::timeout;
       failures += rate.get() != 2000000 || !tx->stop();
+    } else if (test == "classic-rate") {
+      board_name = "bladerf1";
+      measure_drain = true;
+      const std::string args = "bladerf=0,numchan=1,feature=default";
+      auto tx = make_bladerf_sink_c(args);
+      auto rx = make_bladerf_source_c(args);
+      if (!tx->start() || !rx->start()) return 1;
+      std::vector<gr_complex> samples(4096);
+      gr_vector_const_void_star in{samples.data()};
+      gr_vector_void_star out{samples.data()};
+      for (int i = 0; i < 128; ++i) failures += tx->work(4096, in, out) != 4096;
+      fail_rate_read = true;
+      try {
+        tx->set_sample_rate(1);
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      await_stop = true;
+      auto stop = std::async(std::launch::async, [&] { return tx->stop(); });
+      draining.get_future().wait();
+      auto read = std::async(std::launch::async, [&] {
+        return rx->set_sample_rate(2000000) == 2000000 && rx->work(8, in, out) == 8;
+      });
+      const auto ready = read.wait_for(std::chrono::milliseconds(200));
+      if (!read.get() || ready != std::future_status::ready) {
+        std::cerr << "independent Classic RX waited for TX drain" << std::endl;
+        ++failures;
+      }
+      if (!stop.get() || tx_truncated) {
+        std::cerr << "Classic TX lost its rate after a rejected request" << std::endl;
+        ++failures;
+      }
+      fail_rate_read = false;
+      pause_rate_transfer = true;
+      auto receiving = std::async(std::launch::async, [&] { return rx->work(8, in, out); });
+      transfer_admitted.get_future().wait();
+      auto invalid = std::async(std::launch::async, [&] {
+        try {
+          rx->set_sample_rate(1);
+          return false;
+        } catch (const std::runtime_error &) {}
+        return true;
+      });
+      const auto rejected = invalid.wait_for(std::chrono::milliseconds(200));
+      resume_rate_transfer.set_value();
+      if (!invalid.get() || rejected != std::future_status::ready) {
+        std::cerr << "invalid Classic rate waited on RX" << std::endl;
+        ++failures;
+      }
+      failures += receiving.get() != 8 || !rx->stop();
+      tx.reset();
+      rx.reset();
+      transfer_admitted = std::promise<void>();
+      resume_rate_transfer = std::promise<void>();
+      auto sink = gr::bladeRF::sink::make(args);
+      failures += sink->set_sample_rate(3e6) != 3e6;
+      const auto writes = rate_writes;
+      auto tb = gr::make_top_block("repeat Classic TX clock");
+      auto input = gr::blocks::vector_source_c::make(samples);
+      tb->connect(input, 0, sink, 0);
+      tb->start();
+      transfer_admitted.get_future().wait();
+      auto repeat = std::async(std::launch::async, [&] { return sink->set_sample_rate(3e6); });
+      const auto done = repeat.wait_for(std::chrono::milliseconds(200));
+      pause_rate_transfer = false;
+      resume_rate_transfer.set_value();
+      if (repeat.get() != 3e6 || done != std::future_status::ready || rate_writes != writes) {
+        std::cerr << "duplicate Classic TX rate waited on samples" << std::endl;
+        ++failures;
+      }
+      tb->wait();
     } else if (test == "tx-drain") {
       measure_drain = true;
       {
