@@ -1010,19 +1010,77 @@ gr::bladeRF::meta_range_t bladerf_common::sample_rates(bladerf_channel ch)
 double bladerf_common::set_sample_rate(double rate, bladerf_channel ch)
 {
   int status;
-  struct bladerf_rational_rate rational_rate, actual;
+  struct bladerf_rational_rate rational_rate, actual{};
 
   rational_rate.integer = static_cast<uint32_t>(rate);
   rational_rate.den = 10000;
   rational_rate.num = (rate - rational_rate.integer) * rational_rate.den;
 
-  status = bladerf_set_rational_sample_rate(_dev.get(), ch,
-                                            &rational_rate, &actual);
-  if (status != 0) {
-    BLADERF_THROW_STATUS(status, "Failed to set sample rate");
+  const bool micro = get_board_type() == BOARD_TYPE_BLADERF_2;
+  if (!micro && rate < BLADERF_SAMPLERATE_MIN)
+    BLADERF_THROW_STATUS(BLADERF_ERR_INVAL, "Failed to set sample rate");
+  auto &tx = playback();
+  const auto direction = BLADERF_CHANNEL_IS_TX(ch) ? BLADERF_TX : BLADERF_RX;
+  if (direction == BLADERF_TX) {
+    std::lock_guard<std::mutex> lock(tx.mutex);
+    if (rate > 0 && rate == tx.assigned_tx_rate) return rate;
+  }
+  const bool changes_tx = direction == BLADERF_TX || micro;
+  std::unique_lock<std::mutex> transfer(transfer_mutex(direction), std::defer_lock);
+  if (changes_tx && !transfer.try_lock()) {
+    const bladerf_range *range;
+    struct bladerf_version sdk{};
+    bladerf_version(&sdk);
+    const bool current_sdk = _version_greater_or_equal(&sdk, 2, 7, 0);
+    bladerf_rational_rate current{};
+    if (micro && !bladerf_get_sample_rate_range(_dev.get(), ch, &range)) {
+      const auto hz = static_cast<int64_t>(rational_rate.integer);
+      if (hz < range->min || hz > range->max)
+        BLADERF_THROW_STATUS(BLADERF_ERR_RANGE, "Failed to set sample rate");
+      if (hz == range->max && rational_rate.num && current_sdk)
+        BLADERF_THROW_STATUS(BLADERF_ERR_RANGE, "Failed to set sample rate");
+    }
+    if (!micro || _feature != BLADERF_FEATURE_DEFAULT ||
+        bladerf_get_rational_sample_rate(_dev.get(), ch, &current) ||
+        rational_rate.integer != current.integer) {
+      bool waiting = false;
+      if (direction == BLADERF_RX && current_sdk && !_triggers.empty() &&
+          _triggers.begin()->second.role == BLADERF_TRIGGER_ROLE_SLAVE) {
+        bool armed, fired, requested;
+        status = bladerf_trigger_state(_dev.get(), &_triggers.begin()->second,
+                                       &armed, &fired, &requested, nullptr, nullptr);
+        if (status) BLADERF_THROW_STATUS(status, "Cannot verify RX trigger state");
+        waiting = armed && !fired;
+      }
+      if (!waiting) transfer.lock();
+    }
   }
 
-  return actual.integer + (actual.num / static_cast<double>(actual.den));
+  std::unique_lock<std::mutex> lock(tx.mutex, std::defer_lock);
+  if (changes_tx) lock.lock();
+  const auto now = std::chrono::steady_clock::now();
+  status = bladerf_set_rational_sample_rate(_dev.get(), ch,
+                                            &rational_rate, &actual);
+  if (!status && (!actual.integer || !actual.den)) status = BLADERF_ERR_UNEXPECTED;
+  double applied = 0;
+  if (!status) applied = actual.integer + actual.num / static_cast<double>(actual.den);
+  if (changes_tx) {
+    tx.assigned_tx_rate = direction == BLADERF_TX ? applied : 0;
+    if (tx.frames > 0 && tx.waiting_for_trigger == BLADERF_TRIGGER_INVALID) {
+      const std::chrono::duration<double> elapsed = now - tx.last;
+      tx.frames = std::max(0.0, tx.frames - elapsed.count() * tx.rate);
+      tx.last = std::chrono::steady_clock::now();
+    }
+    if (status == 0) tx.rate = actual.integer;
+    else if (status != BLADERF_ERR_RANGE) {
+      bladerf_rational_rate current{};
+      tx.rate = 0;
+      if (tx.frames > 0 && !bladerf_get_rational_sample_rate(_dev.get(), BLADERF_CHANNEL_TX(0), &current))
+        tx.rate = current.integer;
+    }
+  }
+  if (status != 0) BLADERF_THROW_STATUS(status, "Failed to set sample rate");
+  return applied;
 }
 
 double bladerf_common::get_sample_rate(bladerf_channel ch)

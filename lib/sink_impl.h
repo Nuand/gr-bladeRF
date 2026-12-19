@@ -12,7 +12,6 @@ namespace gr {
     {
      private:
         bladerf_sink_c_sptr device_;
-        double sample_rate_;
         channel_store<double> center_freq_;
         channel_store<double> freq_corr_;
         channel_store<bool> gain_mode_;
