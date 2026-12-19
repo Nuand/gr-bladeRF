@@ -25,4 +25,6 @@ GR_PYBIND_MAKE_OOT(bladeRF
    gr::bladeRF
    "${bladeRF_python_files}")
 
+target_compile_definitions(bladeRF_python PRIVATE GR_BLADERF_VERSION="${VERSION}")
+
 install(TARGETS bladeRF_python DESTINATION ${GR_PYTHON_DIR}/bladeRF COMPONENT pythonapi)

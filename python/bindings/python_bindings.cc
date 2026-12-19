@@ -47,6 +47,7 @@ PYBIND11_MODULE(bladeRF_python, m)
     // Initialize the numpy C API
     // (otherwise we will see segmentation faults)
     init_numpy();
+    m.attr("__version__") = GR_BLADERF_VERSION;
 
     // Allow access to base block methods
     py::module::import("gnuradio.gr");

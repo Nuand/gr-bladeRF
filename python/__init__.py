@@ -16,6 +16,7 @@ import os
 try:
     # this might fail if the module is python-only
     from .bladeRF_python import *
+    from .bladeRF_python import __version__
 except ModuleNotFoundError:
     pass
 
