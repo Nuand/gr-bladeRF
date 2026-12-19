@@ -1020,6 +1020,102 @@ int main(int argc, char **argv) {
           failures += !sink->stop() || allocations != 0 || enabled != 0;
         }
       }
+    } else if (test == "tx-metadata") {
+      runtime_version = {2, 7, 0, "fixture"};
+      sample_pattern = true;
+      for (const char *format : {"16bit", "8bit"}) {
+        for (bool tagged : {true, false}) {
+          auto tb = gr::make_top_block("bladeRF metadata conversion");
+          std::vector<gr::tag_t> tags;
+          if (tagged) {
+            gr::tag_t sob{}, eob{};
+            sob.key = pmt::mp("tx_sob");
+            sob.value = pmt::PMT_T;
+            eob.key = pmt::mp("tx_eob");
+            eob.value = pmt::PMT_T;
+            eob.offset = 7;
+            tags = {sob, eob};
+          }
+          auto input = gr::blocks::vector_source_c::make(
+              std::vector<gr_complex>(tagged ? 8 : 9001, gr_complex(0.25f, 0.125f)), false, 1, tags);
+          auto sink = make_bladerf_sink_c(
+              std::string("bladerf=0,numchan=1,feature=default,metadata=True,sample_format=") + format);
+          const unsigned int sent = transmitted_samples;
+          tb->connect(input, 0, sink, 0);
+          tb->run();
+          unsigned int expected = sent;
+          if (tagged) {
+            expected += 8;
+          }
+          failures += transmitted_samples != expected || sample_errors != 0;
+          failures += allocations != 0 || enabled != 0;
+        }
+      }
+    } else if (test == "tx-tag-lanes") {
+      runtime_version = {2, 7, 0, "fixture"};
+      capture_tagged = true;
+      for (const char *format : {"16bit", "8bit"}) {
+        captured_samples.clear();
+        burst_starts = burst_ends = 0;
+        gr::tag_t sob{}, eob{};
+        sob.key = pmt::mp("tx_sob");
+        eob.key = pmt::mp("tx_eob");
+        sob.value = eob.value = pmt::PMT_T;
+        sob.offset = eob.offset = 0;
+        std::vector<gr::tag_t> tags{sob, eob};
+        if (std::string(format) == "8bit") std::swap(tags[0], tags[1]);
+        sob.offset = 2;
+        eob.offset = 3;
+        tags.push_back(sob);
+        tags.push_back(eob);
+        eob.offset = 4;
+        tags.push_back(eob);
+        sob.offset = 5;
+        eob.offset = 7;
+        tags.push_back(sob);
+        sob.offset = 6;
+        tags.push_back(sob);
+        tags.push_back(eob);
+        auto sink = make_bladerf_sink_c(
+            std::string("bladerf=0,numchan=2,metadata=True,feature=default,sample_format=") + format);
+        auto tb = gr::make_top_block("tagged TX lane order");
+        for (int lane : {0, 1}) {
+          std::vector<gr_complex> frames(8);
+          for (int i = 0; i < 8; ++i)
+            frames[i] = gr_complex((2 * i + lane) / 32.0f, 0);
+          auto input = gr::blocks::vector_source_c::make(frames, false, 1, tags);
+          tb->connect(input, 0, sink, lane);
+        }
+        sink->set_max_noutput_items(2);
+        tb->start();
+        tb->wait();
+        const int scale = configured_format == BLADERF_FORMAT_SC8_Q7_META ? 4 : 64;
+        std::vector<int16_t> expected;
+        for (int value : {0, 1, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15}) {
+          expected.push_back(value * scale);
+          expected.push_back(0);
+        }
+        std::cout << format << " tagged samples " << captured_samples.size() / 2 << std::endl;
+        failures += captured_samples != expected || burst_starts != 3 || burst_ends != 3 || enabled != 0;
+      }
+    } else if (test == "tx-tag-error") {
+      for (unsigned fail : {1u, 2u}) {
+        gr::tag_t sob{}, eob{};
+        sob.key = pmt::mp("tx_sob");
+        eob.key = pmt::mp("tx_eob");
+        sob.value = eob.value = pmt::PMT_T;
+        eob.offset = 7;
+        auto input = gr::blocks::vector_source_c::make(
+            std::vector<gr_complex>(8, gr_complex(0.25f, 0.125f)), false, 1, {sob, eob});
+        auto sink = make_bladerf_sink_c("bladerf=0,numchan=1,metadata=True,feature=default,sample_format=16bit");
+        auto tb = gr::make_top_block("tagged TX error");
+        tb->connect(input, 0, sink, 0);
+        stream_calls = 0;
+        fail_tx_at = fail;
+        tb->run();
+        std::cout << "failed TX call " << fail << ", submitted " << stream_calls << std::endl;
+        failures += stream_calls != fail || enabled != 0 || error_rate_reads != 0;
+      }
     } else if (test == "bandwidth") {
       for (const char *feature : {"default", "oversample"}) {
         for (bool tx : {false, true}) {
