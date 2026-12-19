@@ -37,3 +37,19 @@ list(APPEND gr_bladerf_srcs
     ${CMAKE_CURRENT_SOURCE_DIR}/bladerf_common.cc
 )
 set(gr_bladerf_srcs ${gr_bladerf_srcs} PARENT_SCOPE)
+
+if(BUILD_TESTING AND UNIX AND NOT APPLE)
+    find_package(Gnuradio "3.9" REQUIRED COMPONENTS blocks)
+    add_executable(qa_bladerf_lifecycle qa_bladerf_lifecycle.cc
+        bladerf_source_c.cc bladerf_sink_c.cc bladerf_common.cc)
+    target_include_directories(qa_bladerf_lifecycle PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/.. ${LIBBLADERF_INCLUDE_DIRS}
+        ${Volk_INCLUDE_DIRS})
+    target_link_libraries(qa_bladerf_lifecycle gnuradio-bladeRF
+        gnuradio::gnuradio-blocks ${LIBBLADERF_LIBRARIES} ${Volk_LIBRARIES})
+    foreach(test options shared shared-feature
+            feature-compatibility timeouts)
+        add_test(NAME bladerf.${test} COMMAND qa_bladerf_lifecycle ${test})
+        set_tests_properties(bladerf.${test} PROPERTIES TIMEOUT 10)
+    endforeach()
+endif()

@@ -1,0 +1,913 @@
+/* -*- c++ -*- */
+/*
+ * Copyright 2026 Nuand LLC
+ *
+ * GNU Radio is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 3, or (at your option)
+ * any later version.
+ *
+ * GNU Radio is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with GNU Radio; see the file COPYING.  If not, write to
+ * the Free Software Foundation, Inc., 51 Franklin Street,
+ * Boston, MA 02110-1301, USA.
+ */
+
+#include "bladerf_common.h"
+#include "bladerf_sink_c.h"
+#include "bladerf_source_c.h"
+#include <bladeRF/source.h>
+#include <bladeRF/sink.h>
+#include <gnuradio/blocks/message_debug.h>
+#include <gnuradio/blocks/message_strobe.h>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <future>
+#include <thread>
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <cstring>
+#include <gnuradio/blocks/null_sink.h>
+#include <gnuradio/blocks/null_source.h>
+#include <gnuradio/blocks/vector_source.h>
+#include <gnuradio/top_block.h>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+
+struct bladerf {
+  bladerf_feature feature;
+  unsigned int instance;
+};
+static unsigned int opens, closes, disable_calls, sync_calls;
+static unsigned int allocation_failure;
+static bool fail_allocations;
+static unsigned int allocations, arm_calls, fire_calls, disarm_calls;
+static std::atomic<unsigned int> armed;
+static unsigned int driving;
+static bool reject_disarm;
+static bool slave_fired, slave_released, reject_tx_disable, signal_query;
+static std::promise<void> queried;
+static std::atomic<bool> slave_queued;
+static int trigger_query_status;
+static bool wait_for_trigger, gated_rate;
+static std::promise<void> rx_admitted, rate_waiting, pin_fired, rx_finished;
+static unsigned int tx1_samples, tx2_samples;
+static int trigger_init_status, trigger_arm_status, trigger_fire_status,
+    trigger_disarm_status, bandwidth_read_status;
+static bladerf_channel trigger_fail_channel = BLADERF_CHANNEL_INVALID;
+static bool sample_pattern;
+static unsigned int sample_errors, transmitted_samples;
+static int feature_status, sync_status, receive_status, transmit_status,
+    disable_status;
+static int receive_count = -1;
+static bool remove_on_work, removed, fail_disable_once;
+static std::atomic<unsigned int> enabled, stream_calls, channel_count_delay_ms;
+static int bandwidth_status;
+static bladerf_bandwidth bandwidth = 56000000;
+static bladerf_channel fail_channel = BLADERF_CHANNEL_INVALID;
+static bool pause_enable, pause_tagged;
+static std::promise<void> tagged_started, resume_tagged;
+static std::promise<void> enabling, resume_enable;
+static bladerf_channel reject_disable = BLADERF_CHANNEL_INVALID;
+static bladerf_format configured_format;
+static unsigned packed_count;
+static bladerf_channel_layout configured_layout;
+static bool capture_samples, capture_tagged;
+static unsigned int burst_starts, burst_ends;
+static std::vector<uint32_t> tx_flags;
+static std::chrono::steady_clock::time_point tx_delivery;
+static bool tx_truncated, fail_rate_read;
+static bool measure_drain, pace_bursts, fail_after_rate, missing_rate;
+static unsigned drain_rate = 1000000, rate_writes;
+static bool pause_rate_transfer, await_stop, at_maximum;
+static std::promise<void> draining;
+static std::promise<void> transfer_admitted, resume_rate_transfer;
+static unsigned int raw_pending, tagged_pending;
+static unsigned int error_rate_reads;
+static bladerf_sink_c *switch_sink;
+static bool refused_switch;
+static unsigned fail_tx_at, feature_calls;
+static std::vector<int16_t> captured_samples;
+static unsigned int trigger_init_calls;
+static struct bladerf_version runtime_version = {2, 6, 1, "fixture"};
+static bladerf_tuning_mode tuning = BLADERF_TUNING_MODE_HOST;
+int bladerf_get_tuning_mode(struct bladerf *, bladerf_tuning_mode *mode) {
+  *mode = tuning;
+  return 0;
+}
+static struct bladerf_version fpga_version = {0, 16, 1, "fixture"};
+static std::string fpga_path;
+static int fpga_status;
+static unsigned int configured_timeout, transfer_timeout;
+
+extern "C" {
+static gr::sync_block *standby;
+static bool standby_started;
+size_t volk_get_alignment() {
+  if (standby) {
+    auto *block = standby;
+    standby = nullptr;
+    standby_started = block->start();
+  }
+  return 64;
+}
+void *volk_malloc(size_t size, size_t alignment) {
+  if (fail_allocations || (allocation_failure != 0 && --allocation_failure == 0)) {
+    return NULL;
+  }
+  void *memory = NULL;
+  if (posix_memalign(&memory, alignment, size) != 0) {
+    return NULL;
+  }
+  ++allocations;
+  return memory;
+}
+void volk_free(void *memory) {
+  if (memory != NULL) {
+    --allocations;
+  }
+  std::free(memory);
+}
+int bladerf_get_device_list(struct bladerf_devinfo **devices) {
+  static bladerf_devinfo info{};
+  *devices = &info;
+  return 1;
+}
+void bladerf_free_device_list(struct bladerf_devinfo *) {}
+int bladerf_open_with_devinfo(struct bladerf **dev, struct bladerf_devinfo *info) {
+  *dev = new bladerf{BLADERF_FEATURE_DEFAULT, info->instance};
+  ++opens;
+  return 0;
+}
+void bladerf_close(struct bladerf *dev) {
+  delete dev;
+  ++closes;
+}
+static const char *board_name = "bladerf2";
+const char *bladerf_get_board_name(struct bladerf *) { return board_name; }
+size_t bladerf_get_channel_count(struct bladerf *, bladerf_direction) {
+  std::this_thread::sleep_for(std::chrono::milliseconds(channel_count_delay_ms.load()));
+  return 2;
+}
+int bladerf_get_devinfo(struct bladerf *dev, struct bladerf_devinfo *info) {
+  bladerf_init_devinfo(info);
+  info->instance = dev->instance;
+  return 0;
+}
+int bladerf_get_serial(struct bladerf *, char *serial) {
+  std::strcpy(serial, "00000000000000000000000000000001");
+  return 0;
+}
+bladerf_dev_speed bladerf_device_speed(struct bladerf *) { return BLADERF_DEVICE_SPEED_SUPER; }
+int bladerf_fw_version(struct bladerf *, struct bladerf_version *version) {
+  *version = {2, 6, 1, "fixture"};
+  return 0;
+}
+void bladerf_version(struct bladerf_version *version) {
+  *version = runtime_version;
+}
+int bladerf_fpga_version(struct bladerf *, struct bladerf_version *version) {
+  *version = fpga_version;
+  return 0;
+}
+int bladerf_is_fpga_configured(struct bladerf *) { return 1; }
+static std::map<unsigned, bladerf_clock_select> inputs;
+static std::map<unsigned, bool> outputs;
+static bool clock_stuck;
+static bool clock_read_error;
+static unsigned external_selections;
+static std::chrono::steady_clock::time_point output_enabled, external_selected;
+int bladerf_set_clock_select(struct bladerf *dev, bladerf_clock_select input) {
+  if (input == CLOCK_SELECT_EXTERNAL) {
+    ++external_selections;
+    external_selected = std::chrono::steady_clock::now();
+  }
+  if (!clock_stuck) inputs[dev->instance] = input;
+  return 0;
+}
+int bladerf_get_clock_select(struct bladerf *dev, bladerf_clock_select *input) {
+  if (clock_read_error && inputs[dev->instance] == CLOCK_SELECT_EXTERNAL) return BLADERF_ERR_IO;
+  *input = inputs[dev->instance];
+  return 0;
+}
+int bladerf_set_clock_output(struct bladerf *dev, bool enable) {
+  if (clock_stuck) return BLADERF_ERR_IO;
+  if (enable) output_enabled = std::chrono::steady_clock::now();
+  outputs[dev->instance] = enable;
+  return 0;
+}
+int bladerf_get_clock_output(struct bladerf *dev, bool *enable) {
+  *enable = outputs[dev->instance];
+  return 0;
+}
+int bladerf_load_fpga(struct bladerf *, const char *path) {
+  fpga_path = path;
+  if (fpga_status) return fpga_status;
+  drain_rate = 30720000;
+  return 0;
+}
+int bladerf_set_loopback(struct bladerf *, bladerf_loopback) { return 0; }
+static unsigned int mux_writes;
+static gr::sync_block *prepared_rx;
+static bool started_during_init;
+int bladerf_set_rx_mux(struct bladerf *, bladerf_rx_mux) {
+  if (prepared_rx) {
+    started_during_init = prepared_rx->start();
+    prepared_rx = nullptr;
+  }
+  ++mux_writes;
+  return 0;
+}
+static bool pause_trigger_init;
+static std::promise<void> trigger_started, resume_trigger;
+int bladerf_trigger_init(struct bladerf *, bladerf_channel channel,
+                         bladerf_trigger_signal signal,
+                         struct bladerf_trigger *trigger) {
+  ++trigger_init_calls;
+  if (channel != BLADERF_CHANNEL_RX(0) && channel != BLADERF_CHANNEL_TX(0)) {
+    return BLADERF_ERR_INVAL;
+  }
+  *trigger = {};
+  trigger->channel = channel;
+  trigger->signal = signal;
+  if (pause_trigger_init) {
+    trigger_started.set_value();
+    resume_trigger.get_future().wait();
+  }
+  if (driving & (1u << channel)) trigger->role = BLADERF_TRIGGER_ROLE_MASTER;
+  return trigger_init_status;
+}
+int bladerf_trigger_arm(struct bladerf *, const struct bladerf_trigger *trigger,
+                        bool arm, uint64_t, uint64_t) {
+  if (!arm && reject_disarm) return BLADERF_ERR_IO;
+  if (!arm && (driving & (1u << trigger->channel)) && BLADERF_CHANNEL_IS_TX(trigger->channel) &&
+      std::chrono::steady_clock::now() < tx_delivery)
+    tx_truncated = true;
+  if (!arm && slave_queued && !slave_fired && enabled && !driving) slave_released = true;
+  if (!arm && (driving & (1u << trigger->channel)) &&
+      (armed & (1u << BLADERF_CHANNEL_TX(0))) && std::chrono::steady_clock::now() < tx_delivery)
+    tx_truncated = true;
+  if (trigger->role == BLADERF_TRIGGER_ROLE_MASTER) {
+    driving |= 1u << trigger->channel;
+  } else {
+    driving &= ~(1u << trigger->channel);
+  }
+  if (arm) {
+    ++arm_calls;
+    armed |= 1u << trigger->channel;
+    if (trigger->channel == trigger_fail_channel) {
+      return trigger_arm_status;
+    }
+  } else {
+    ++disarm_calls;
+    armed &= ~(1u << trigger->channel);
+    if (trigger_disarm_status == BLADERF_ERR_NODEV) {
+      armed = enabled = 0;
+    }
+    return trigger_disarm_status;
+  }
+  return 0;
+}
+int bladerf_trigger_state(struct bladerf *, const struct bladerf_trigger *trigger, bool *is_armed,
+                          bool *fired, bool *requested, uint64_t *, uint64_t *) {
+  if (!is_armed || !fired || !requested) return BLADERF_ERR_INVAL;
+  *is_armed = armed & (1u << trigger->channel);
+  *requested = false;
+  *fired = slave_fired || driving;
+  if (signal_query) {
+    signal_query = false;
+    queried.set_value();
+  }
+  return trigger_query_status;
+}
+int bladerf_trigger_fire(struct bladerf *, const struct bladerf_trigger *) {
+  ++fire_calls;
+  if (gated_rate) pin_fired.set_value();
+  return trigger_fire_status;
+}
+int bladerf_enable_feature(struct bladerf *dev, bladerf_feature feature, bool) {
+  ++feature_calls;
+  dev->feature = feature;
+  return feature_status;
+}
+static std::map<bladerf_channel, std::string> calibration_files;
+static std::array<bool, 4> calibrated;
+static std::array<bladerf_frequency, 4> frequencies;
+int bladerf_get_frequency_range(struct bladerf *, bladerf_channel, const bladerf_range **range) {
+  static const bladerf_range limits{70000000, 6000000000, 1, 1};
+  *range = &limits;
+  return 0;
+}
+int bladerf_set_frequency(struct bladerf *, bladerf_channel ch, bladerf_frequency freq) {
+  frequencies.at(ch) = freq;
+  return 0;
+}
+int bladerf_get_frequency(struct bladerf *, bladerf_channel ch, bladerf_frequency *freq) {
+  *freq = frequencies.at(ch);
+  return 0;
+}
+static int gain_read_status;
+static std::array<bladerf_gain_mode, 4> gain_modes;
+int bladerf_get_gain_mode(struct bladerf *, bladerf_channel ch, bladerf_gain_mode *mode) {
+  *mode = gain_modes.at(ch);
+  return 0;
+}
+int bladerf_set_gain_mode(struct bladerf *, bladerf_channel ch, bladerf_gain_mode mode) {
+  gain_modes.at(ch) = mode;
+  return 0;
+}
+static std::atomic<bool> pause_gain;
+static std::promise<void> reading_gain, resume_gain;
+static unsigned int gain_writes;
+static std::array<bladerf_gain, 4> current_gain;
+static std::array<int, 4> correction_db;
+static bool tx_muted, invalid_mute_cache;
+static int applied_gain, unmuted_gain;
+int bladerf_load_gain_calibration(struct bladerf *, bladerf_channel ch, const char *file) {
+  if (file && std::strcmp(file, "missing.tbl") == 0) return BLADERF_ERR_NO_FILE;
+  calibration_files[ch] = file ? file : "auto";
+  calibrated.at(ch) = true;
+  current_gain.at(ch) = 0;
+  return 0;
+}
+int bladerf_get_gain_calibration(struct bladerf *, bladerf_channel ch,
+                                 const bladerf_gain_cal_tbl **table) {
+  static bladerf_gain_cal_tbl loaded{};
+  if (!calibration_files.count(ch)) return BLADERF_ERR_UNEXPECTED;
+  loaded.enabled = calibrated.at(ch);
+  *table = &loaded;
+  return 0;
+}
+int bladerf_enable_gain_calibration(struct bladerf *, bladerf_channel ch, bool enable) {
+  if (!calibration_files.count(ch)) return 0;
+  calibrated.at(ch) = enable;
+  if (!BLADERF_CHANNEL_IS_TX(ch)) gain_modes.at(ch) = BLADERF_GAIN_MGC;
+  return 0;
+}
+int bladerf_set_gain(struct bladerf *, bladerf_channel ch, bladerf_gain gain) {
+  ++gain_writes;
+  if (!BLADERF_CHANNEL_IS_TX(ch)) gain_modes.at(ch) = BLADERF_GAIN_MGC;
+  current_gain.at(ch) = gain;
+  if (ch == BLADERF_CHANNEL_TX(0)) {
+    if (calibrated.at(ch)) gain -= correction_db.at(ch);
+    if (tx_muted)
+      invalid_mute_cache = runtime_version.minor < 7 && tuning != BLADERF_TUNING_MODE_FPGA && gain < -23;
+    else applied_gain = gain;
+  }
+  return 0;
+}
+int bladerf_get_gain(struct bladerf *, bladerf_channel ch, bladerf_gain *gain) {
+  if (gain_read_status) return gain_read_status;
+  *gain = current_gain.at(ch);
+  if (calibrated.at(ch)) *gain -= correction_db.at(ch);
+  if (pause_gain.exchange(false)) {
+    reading_gain.set_value();
+    resume_gain.get_future().wait();
+  }
+  return 0;
+}
+int bladerf_set_gain_stage(struct bladerf *dev, bladerf_channel ch,
+                           const char *name, bladerf_gain gain) {
+  if (ch == BLADERF_CHANNEL_TX(0) && !std::strcmp(name, "dsa")) {
+    applied_gain = gain + 66;
+    if (!tx_muted || tuning == BLADERF_TUNING_MODE_FPGA) current_gain.at(ch) = applied_gain;
+    return 0;
+  }
+  return bladerf_set_gain(dev, ch, gain);
+}
+int bladerf_get_gain_stage(struct bladerf *dev, bladerf_channel ch,
+                           const char *name, bladerf_gain *gain) {
+  if (ch == BLADERF_CHANNEL_TX(0) && !std::strcmp(name, "dsa")) {
+    *gain = applied_gain - 66;
+    return 0;
+  }
+  return bladerf_get_gain(dev, ch, gain);
+}
+int bladerf_get_gain_range(struct bladerf *, bladerf_channel ch,
+                           const struct bladerf_range **range) {
+  static const bladerf_range rx{-10, 62, 1, 1};
+  static const bladerf_range tx{-23750, 66000, 250, 0.001f};
+  *range = BLADERF_CHANNEL_IS_TX(ch) ? &tx : &rx;
+  return 0;
+}
+int bladerf_get_gain_stage_range(struct bladerf *, bladerf_channel ch,
+                                 const char *name, const struct bladerf_range **range) {
+  static const bladerf_range dsa{-89750, 0, 250, 0.001f};
+  if (!BLADERF_CHANNEL_IS_TX(ch) || std::strcmp(name, "dsa")) return BLADERF_ERR_INVAL;
+  *range = &dsa;
+  return 0;
+}
+int bladerf_get_bandwidth_range(struct bladerf *, bladerf_channel,
+                                const struct bladerf_range **range) {
+  static const bladerf_range filters{200000, 56000000, 1, 1};
+  *range = &filters;
+  return 0;
+}
+int bladerf_get_sample_rate_range(struct bladerf *, bladerf_channel, const bladerf_range **range) {
+  static const bladerf_range rates{520834, 61440000, 2, 1};
+  *range = &rates;
+  return 0;
+}
+int bladerf_set_rational_sample_rate(struct bladerf *, bladerf_channel ch,
+                                     struct bladerf_rational_rate *rate,
+                                     struct bladerf_rational_rate *actual) {
+  const auto now = std::chrono::steady_clock::now();
+  ++rate_writes;
+  if (missing_rate) return 0;
+  if (!std::strcmp(board_name, "bladerf1") && rate->integer < BLADERF_SAMPLERATE_MIN)
+    return BLADERF_ERR_INVAL;
+  if (ch == BLADERF_CHANNEL_RX(0) && !std::strcmp(board_name, "bladerf1")) {
+    *actual = *rate;
+    return 0;
+  }
+  if (rate->integer == 100000000) return BLADERF_ERR_RANGE;
+  if (at_maximum && rate->integer == 61440000) {
+    if (runtime_version.minor >= 7 && rate->num) return BLADERF_ERR_RANGE;
+    *actual = {61440000, 0, 1};
+    return 0;
+  }
+  if ((gated_rate || pause_rate_transfer) && rate->integer == 3000000) {
+    *actual = {3000000, 0, 1};
+    return 0;
+  }
+  if (gated_rate && runtime_version.minor < 7) rx_finished.get_future().wait();
+  if (tx_delivery > now)
+    tx_delivery = now + (tx_delivery - now) * drain_rate / int64_t(rate->integer);
+  drain_rate = rate->integer;
+  if (fail_after_rate) return BLADERF_ERR_IO;
+  *actual = *rate;
+  return 0;
+}
+int bladerf_get_rational_sample_rate(struct bladerf *dev, bladerf_channel,
+                                     struct bladerf_rational_rate *rate) {
+  if (fail_tx_at && stream_calls == fail_tx_at) ++error_rate_reads;
+  if (await_stop) {
+    await_stop = false;
+    draining.set_value();
+  }
+  if (fail_rate_read) return BLADERF_ERR_IO;
+  *rate = {61440000, 0, 1};
+  if (gated_rate || pause_rate_transfer) rate->integer = 3000000;
+  if (at_maximum) rate->integer = 61440000;
+  if (measure_drain) rate->integer = drain_rate;
+  if (dev->feature == BLADERF_FEATURE_OVERSAMPLE) rate->integer *= 2;
+  return 0;
+}
+int bladerf_set_bandwidth(struct bladerf *, bladerf_channel,
+                          bladerf_bandwidth requested,
+                          bladerf_bandwidth *actual) {
+  if (requested > 56000000) return BLADERF_ERR_RANGE;
+  if (bandwidth_status == 0) {
+    bandwidth = requested;
+  }
+  if (actual != NULL) {
+    *actual = bandwidth;
+  }
+  return bandwidth_status;
+}
+int bladerf_get_bandwidth(struct bladerf *, bladerf_channel,
+                          bladerf_bandwidth *actual) {
+  *actual = bandwidth;
+  return bandwidth_read_status;
+}
+int bladerf_sync_config(struct bladerf *dev, bladerf_channel_layout layout,
+                        bladerf_format format, unsigned int, unsigned int,
+                        unsigned int, unsigned int timeout) {
+  ++sync_calls;
+  configured_timeout = timeout;
+  configured_format = format;
+  configured_layout = layout;
+  if ((layout == BLADERF_TX_X1 || layout == BLADERF_TX_X2) &&
+      dev->feature == BLADERF_FEATURE_OVERSAMPLE &&
+      (format == BLADERF_FORMAT_SC16_Q11 ||
+       format == BLADERF_FORMAT_SC16_Q11_META)) {
+    return BLADERF_ERR_UNSUPPORTED;
+  }
+  return sync_status;
+}
+int bladerf_enable_module(struct bladerf *, bladerf_channel channel,
+                          bool enable) {
+  if (removed) {
+    return BLADERF_ERR_NODEV;
+  }
+  if (enable) {
+    if (channel == fail_channel) {
+      if (pause_enable) {
+        enabling.set_value();
+        resume_enable.get_future().wait();
+      }
+      return BLADERF_ERR_IO;
+    }
+    if (channel == BLADERF_CHANNEL_TX(0) && tx_muted) tx_muted = invalid_mute_cache;
+    if (channel == BLADERF_CHANNEL_TX(0) && !tx_muted) {
+      applied_gain = current_gain.at(channel);
+      if (calibrated.at(channel)) applied_gain -= correction_db.at(channel);
+      unmuted_gain = applied_gain;
+    }
+    enabled |= 1u << channel;
+  } else {
+    if (channel == reject_disable) return BLADERF_ERR_IO;
+    if (channel == BLADERF_CHANNEL_TX(0)) {
+      tx_muted = true;
+      applied_gain = -24;
+    }
+    if (BLADERF_CHANNEL_IS_TX(channel)) {
+      if (reject_tx_disable) return BLADERF_ERR_IO;
+      slave_queued = false;
+    }
+    if (BLADERF_CHANNEL_IS_TX(channel) && std::chrono::steady_clock::now() < tx_delivery)
+      tx_truncated = true;
+    ++disable_calls;
+    enabled &= ~(1u << channel);
+    if (fail_disable_once) {
+      fail_disable_once = false;
+      return BLADERF_ERR_IO;
+    }
+    return disable_status;
+  }
+  return 0;
+}
+int bladerf_sync_rx(struct bladerf *, void *samples, unsigned int count,
+                    struct bladerf_metadata *metadata, unsigned int timeout) {
+  ++stream_calls;
+  if (pause_rate_transfer && !std::strcmp(board_name, "bladerf1")) {
+    transfer_admitted.set_value();
+    resume_rate_transfer.get_future().wait();
+  }
+  if (configured_format == BLADERF_FORMAT_SC16_Q11_PACKED) packed_count = count;
+  if (gated_rate) {
+    rx_admitted.set_value();
+    const auto fired = pin_fired.get_future().wait_for(std::chrono::seconds(1));
+    rx_finished.set_value();
+    if (fired != std::future_status::ready) return BLADERF_ERR_TIMEOUT;
+  }
+  if (wait_for_trigger) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (armed && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (armed) return BLADERF_ERR_TIMEOUT;
+  }
+  transfer_timeout = timeout;
+  if (remove_on_work) {
+    removed = true;
+    enabled = 0;
+  }
+  if (receive_status == 0 || (receive_status == BLADERF_ERR_TIMEOUT && receive_count > 0)) {
+    if (metadata != NULL) {
+      metadata->actual_count = count;
+      if (receive_count >= 0) {
+        metadata->actual_count = receive_count;
+        metadata->status = BLADERF_META_STATUS_OVERRUN;
+        count = std::min(count, static_cast<unsigned int>(receive_count));
+      }
+    }
+    size_t sample_size = sizeof(int16_t);
+    if (configured_format == BLADERF_FORMAT_SC8_Q7 ||
+        configured_format == BLADERF_FORMAT_SC8_Q7_META) {
+      sample_size = sizeof(int8_t);
+    }
+    std::memset(samples, 0, count * 2 * sample_size);
+    if (capture_samples && sample_size == sizeof(int16_t) && count >= 2) {
+      const int16_t lanes[] = {512, 256, -1024, 768};
+      std::memcpy(samples, lanes, sizeof(lanes));
+    }
+    if (sample_pattern) {
+      for (unsigned int sample = 0; sample < count; ++sample) {
+        const bool second = sample % num_streams(configured_layout) != 0;
+        if (sample_size == sizeof(int8_t)) {
+          auto *data = static_cast<int8_t *>(samples);
+          data[2 * sample] = second ? -64 : 32;
+          data[2 * sample + 1] = second ? 48 : 16;
+        } else {
+          auto *data = static_cast<int16_t *>(samples);
+          data[2 * sample] = second ? -1024 : 512;
+          data[2 * sample + 1] = second ? 768 : 256;
+        }
+      }
+    }
+  }
+  return receive_status;
+}
+int bladerf_sync_tx(struct bladerf *, const void *samples, unsigned int count,
+                    struct bladerf_metadata *metadata, unsigned int timeout) {
+  if (pause_rate_transfer) {
+    transfer_admitted.set_value();
+    resume_rate_transfer.get_future().wait();
+  }
+  if (pause_tagged && metadata) {
+    pause_tagged = false;
+    tagged_started.set_value();
+    resume_tagged.get_future().wait();
+  }
+  if (armed && !driving) slave_queued = true;
+  const bool tx1 = enabled & (1u << BLADERF_CHANNEL_TX(0));
+  if (tx1) tx1_samples += count;
+  else tx2_samples += count;
+  ++stream_calls;
+  if (configured_format == BLADERF_FORMAT_SC16_Q11_PACKED) packed_count = count;
+  if (wait_for_trigger && tx1) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+    while (armed && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (armed) return BLADERF_ERR_TIMEOUT;
+  }
+  transfer_timeout = timeout;
+  if (measure_drain) {
+    if (transmit_status == BLADERF_ERR_TIMEOUT) {
+      if (metadata || raw_pending == 0) return transmit_status;
+      count = std::min(count, 4096u - raw_pending);
+    }
+    if (pace_bursts && metadata && (metadata->flags & BLADERF_META_FLAG_TX_BURST_END))
+      std::this_thread::sleep_until(tx_delivery);
+    unsigned int transferred = count;
+    if (!metadata) {
+      const unsigned int size = configured_format == BLADERF_FORMAT_SC16_Q11_PACKED ? 8192 : 4096;
+      raw_pending += count;
+      transferred = raw_pending - raw_pending % size;
+      raw_pending %= size;
+    } else {
+      tagged_pending += count;
+      if (metadata->flags & BLADERF_META_FLAG_TX_BURST_END)
+        tagged_pending = ((tagged_pending + 4087) / 4088) * 4088;
+      transferred = tagged_pending - tagged_pending % 4088;
+      tagged_pending %= 4088;
+    }
+    if (transferred)
+      tx_delivery = std::max(tx_delivery, std::chrono::steady_clock::now()) +
+                    std::chrono::nanoseconds(1000000000LL * transferred / drain_rate);
+  }
+  if (sample_pattern && metadata) tx_flags.push_back(metadata->flags);
+  if (capture_tagged && metadata && (metadata->flags & BLADERF_META_FLAG_TX_BURST_START))
+    ++burst_starts;
+  if (capture_tagged && metadata && (metadata->flags & BLADERF_META_FLAG_TX_BURST_END)) {
+    ++burst_ends;
+    tx_delivery = std::chrono::steady_clock::now() + std::chrono::milliseconds(1);
+  }
+  if (capture_tagged && metadata && !(metadata->flags & BLADERF_META_FLAG_TX_BURST_END)) {
+    if (configured_format == BLADERF_FORMAT_SC8_Q7_META) {
+      const auto *data = static_cast<const int8_t *>(samples);
+      captured_samples.insert(captured_samples.end(), data, data + 2 * count);
+    } else {
+      const auto *data = static_cast<const int16_t *>(samples);
+      captured_samples.insert(captured_samples.end(), data, data + 2 * count);
+    }
+  }
+  if (fail_tx_at && stream_calls == fail_tx_at) return BLADERF_ERR_IO;
+  if (transmit_status == BLADERF_ERR_TIMEOUT && remove_on_work) {
+    const auto *first = static_cast<const int16_t *>(samples);
+    captured_samples.insert(captured_samples.end(), first, first + 2);
+  }
+  if (capture_samples &&
+      (metadata == NULL || !(metadata->flags & BLADERF_META_FLAG_TX_BURST_END))) {
+    const auto *data = static_cast<const int16_t *>(samples);
+    captured_samples.assign(data, data + 2 * count);
+  }
+  if (remove_on_work) {
+    removed = true;
+    enabled = 0;
+  }
+  if (sample_pattern && transmit_status == 0 &&
+      (metadata == NULL || !(metadata->flags & BLADERF_META_FLAG_TX_BURST_END))) {
+    transmitted_samples += count;
+    for (unsigned int sample = 0; sample < count; ++sample) {
+      const bool second = sample % num_streams(configured_layout) != 0;
+      if (configured_format == BLADERF_FORMAT_SC8_Q7 ||
+          configured_format == BLADERF_FORMAT_SC8_Q7_META) {
+        auto *data = static_cast<const int8_t *>(samples);
+        const int expected_i = second ? -64 : 32;
+        const int expected_q = second ? 48 : 16;
+        sample_errors += data[2 * sample] != expected_i;
+        sample_errors += data[2 * sample + 1] != expected_q;
+      } else {
+        auto *data = static_cast<const int16_t *>(samples);
+        const int expected_i = second ? -1024 : 512;
+        const int expected_q = second ? 768 : 256;
+        sample_errors += data[2 * sample] != expected_i;
+        sample_errors += data[2 * sample + 1] != expected_q;
+      }
+    }
+  }
+  if (switch_sink && metadata && (metadata->flags & BLADERF_META_FLAG_TX_BURST_START)) {
+    try {
+      switch_sink->set_antenna("TX2");
+    } catch (const std::runtime_error &error) {
+      refused_switch = std::string(error.what()).find("burst") != std::string::npos;
+    }
+    switch_sink = nullptr;
+  }
+  return transmit_status;
+}
+}
+
+int main(int argc, char **argv) {
+  if (argc != 2) {
+    return 2;
+  }
+  const std::string test = argv[1];
+  unsigned int failures = 0;
+  try {
+    if (test == "options") {
+      const auto before = opens;
+      bool incompatible = false;
+      try {
+        make_bladerf_source_c("bladerf=0,numchan=1,feature=oversample,sample_format=16bit");
+      } catch (const std::runtime_error &error) {
+        incompatible = std::string(error.what()).find("2.7") != std::string::npos;
+      }
+      failures += !incompatible || opens != before;
+      runtime_version = {2, 7, 0, "fixture"};
+      for (const char *format : {"16bit"}) {
+        for (const char *metadata : {"", ",metadata=True"}) {
+          for (bool tx : {false, true}) {
+            const std::string args =
+                std::string("bladerf=0,numchan=1,feature=oversample,sample_format=") +
+                format + metadata;
+            const auto opened = opens;
+            bool rejected = false;
+            try {
+              if (tx) {
+                auto sink = make_bladerf_sink_c(args);
+              } else {
+                auto source = make_bladerf_source_c(args);
+                failures += !source->start();
+                const auto expected = *metadata ? BLADERF_FORMAT_SC16_Q11_META
+                                                : BLADERF_FORMAT_SC16_Q11;
+                failures += configured_format != expected;
+                failures += !source->stop();
+              }
+            } catch (const std::runtime_error &error) {
+              if (!tx)
+                throw;
+              rejected = std::string(error.what()).find("OVERSAMPLE") !=
+                         std::string::npos;
+            }
+            failures += rejected != tx;
+            if (tx)
+              failures += opens != opened;
+          }
+        }
+      }
+      for (const char *option : {"feature=invalid", "sample_format=invalid",
+                                 "sample_format=16bit_packed,metadata=True"}) {
+        for (bool tx : {false, true}) {
+          const unsigned int opened = opens;
+          bool rejected = false;
+          const std::string args =
+              std::string("bladerf=0,numchan=1,feature=default,") + option;
+          try {
+            if (tx) {
+              auto sink = make_bladerf_sink_c(args);
+            } else {
+              auto source = make_bladerf_source_c(args);
+            }
+          } catch (const std::runtime_error &) {
+            rejected = true;
+          }
+          failures += !rejected || opens != opened;
+        }
+      }
+    } else if (test == "shared-feature") {
+      for (bool tx_first : {true, false}) {
+        feature_status = BLADERF_ERR_IO;
+        const auto sync_before = sync_calls;
+        const auto before = feature_calls;
+        try {
+          if (tx_first) make_bladerf_sink_c("bladerf=0,numchan=1,feature=default");
+          else make_bladerf_source_c("bladerf=0,numchan=1,feature=default");
+          ++failures;
+        } catch (const std::runtime_error &error) {
+          failures += std::string(error.what()).find("Unable to set feature") == std::string::npos;
+        }
+        if (feature_calls != before + 1) {
+          std::cerr << "missing feature failure injection" << std::endl;
+          ++failures;
+        }
+        feature_status = 0;
+        failures += opens != closes || sync_calls != sync_before;
+        for (bool match : {false, true}) {
+          const std::string tx = "bladerf=0,numchan=1,feature=default,sample_format=8bit";
+          std::string rx = "bladerf=0,numchan=1,sample_format=8bit,feature=";
+          rx += match ? "default" : "oversample";
+          std::shared_ptr<gr::sync_block> first, second;
+          if (tx_first) first = make_bladerf_sink_c(tx);
+          else first = make_bladerf_source_c(rx);
+          const auto before = feature_calls;
+          bool rejected = false;
+          try {
+            if (tx_first) second = make_bladerf_source_c(rx);
+            else second = make_bladerf_sink_c(tx);
+          } catch (const std::runtime_error &error) {
+            rejected = std::string(error.what()).find("feature") != std::string::npos;
+          }
+          failures += rejected == match || opens != closes + 1;
+          for (int pass = 0; pass < 2; ++pass) {
+            failures += !first->start();
+            if (second) failures += !second->start() || !second->stop();
+            failures += !first->stop();
+          }
+          if (feature_calls != before) {
+            std::cerr << "shared feature rewritten during startup" << std::endl;
+            ++failures;
+          }
+        }
+      }
+    } else if (test == "shared") {
+      {
+        auto source = make_bladerf_source_c("bladerf=0,numchan=1,feature=default");
+        {
+          auto sink = make_bladerf_sink_c("bladerf=0,numchan=1,feature=default");
+          failures += opens != 1;
+          failures += !source->start() || !sink->start();
+          failures += !source->stop();
+          failures += enabled != (1u << BLADERF_CHANNEL_TX(0));
+          failures += !sink->stop();
+        }
+        failures += closes != 0;
+      }
+    } else if (test == "feature-compatibility") {
+      fpga_version.minor = 14;
+      for (bool tx : {false, true}) {
+        for (const char *option : {"feature=default,sample_format=8bit", "feature=oversample"}) {
+          bool rejected = false;
+          try {
+            const std::string args = std::string("bladerf=0,numchan=1,") + option;
+            if (tx) {
+              auto sink = make_bladerf_sink_c(args);
+            } else {
+              auto source = make_bladerf_source_c(args);
+            }
+          } catch (const std::runtime_error &error) {
+            rejected = std::string(error.what()).find("0.15.0") != std::string::npos;
+          }
+          failures += !rejected || opens != closes;
+        }
+      }
+      {
+        auto source = make_bladerf_source_c("bladerf=0,numchan=1,feature=default");
+        failures += !source->start() || !source->stop();
+      }
+      fpga_version.minor = 16;
+      runtime_version.minor = 4;
+      const unsigned int opened = opens;
+      bool rejected = false;
+      try {
+        auto source = make_bladerf_source_c("bladerf=0,numchan=1,feature=default");
+      } catch (const std::runtime_error &error) {
+        rejected = std::string(error.what()).find("libbladeRF >= 2.6.1") != std::string::npos;
+      }
+      failures += !rejected || opens != opened;
+    } else if (test == "timeouts") {
+      for (bool tx : {false, true}) {
+        for (const char *option : {"stream_timeout=0", "stream_timeout=-1",
+                                   "stream_timeout_ms=0", "stream_timeout_ms=-5",
+                                   "stream_timeout=4294967296"}) {
+          const auto before = opens;
+          bool rejected = false;
+          const std::string args = std::string("bladerf=0,numchan=1,feature=default,") + option;
+          try {
+            if (tx) {
+              make_bladerf_sink_c(args);
+            } else {
+              make_bladerf_source_c(args);
+            }
+          } catch (const std::runtime_error &error) {
+            rejected = std::string(error.what()).find("stream_timeout") != std::string::npos;
+          }
+          failures += !rejected || before != opens;
+        }
+        for (const char *option : {"stream_timeout=20000", "stream_timeout_ms=20000",
+                                   "stream_timeout=20000,stream_timeout_ms=0"}) {
+          std::shared_ptr<gr::sync_block> block;
+          const std::string args = std::string("bladerf=0,numchan=1,feature=default,") + option;
+          if (tx) {
+            block = make_bladerf_sink_c(args);
+          } else {
+            block = make_bladerf_source_c(args);
+          }
+          failures += !block->start() || configured_timeout != 20000;
+          std::array<gr_complex, 8> samples{};
+          gr_vector_const_void_star inputs{samples.data()};
+          gr_vector_void_star outputs{samples.data()};
+          failures += block->work(8, inputs, outputs) != 8 || transfer_timeout != 20000;
+          failures += !block->stop();
+        }
+      }
+    }
+  } catch (const std::exception &error) {
+    std::cerr << test << ": unexpected exception: " << error.what()
+              << std::endl;
+    ++failures;
+  }
+  failures += opens != closes || allocations != 0;
+  std::cout << test << ": " << failures << " failures; opens=" << opens
+            << " closes=" << closes << std::endl;
+  return failures != 0;
+}
