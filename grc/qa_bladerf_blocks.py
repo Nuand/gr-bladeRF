@@ -109,6 +109,47 @@ class qa_bladerf_blocks(unittest.TestCase):
             graph.rewrite()
             self.assertIn('",metadata=" + ' + repr(mode), sink.templates.render("make"))
 
+    def test_gain_calibration(self):
+        for kind in ("source", "sink"):
+            graph = self.platform.make_flow_graph()
+            block = graph.new_block("bladeRF_" + kind)
+            block.params["id"].set_value("dut")
+            block.params["sample_rate"].set_value("6000000")
+            dut = Mock()
+            constructor = Mock(return_value=dut)
+            scope = {"self": SimpleNamespace(),
+                     "bladeRF": SimpleNamespace(source=constructor, sink=constructor)}
+            graph.rewrite()
+            exec("self.dut = " + block.templates.render("make"), scope)
+            dut.load_gain_calibration.assert_not_called()
+            dut.enable_gain_calibration.assert_not_called()
+
+            path = "/tmp/radio A, calibration.tbl"
+            block.params["gain_calibration_en0"].set_value("True")
+            block.params["gain_calibration_file0"].set_value(path)
+            block.params["gain_calibration_en1"].set_value("True")
+            graph.rewrite()
+            dut.reset_mock()
+            exec("self.dut = " + block.templates.render("make"), scope)
+            dut.load_gain_calibration.assert_called_once_with(path, 0)
+            names = [call[0] for call in dut.method_calls]
+            self.assertLess(names.index("set_antenna"), names.index("load_gain_calibration"))
+            self.assertLess(names.index("load_gain_calibration"), names.index("set_gain"))
+
+            block.params["nchan"].set_value("2")
+            block.params["gain_calibration_en1"].set_value("calibrate")
+            graph.rewrite()
+            dut.reset_mock()
+            scope["calibrate"] = False
+            exec("self.dut = " + block.templates.render("make"), scope)
+            dut.load_gain_calibration.assert_called_with("", 1)
+            dut.enable_gain_calibration.assert_called_once_with(False, 1)
+            callback = next(call for call in block.templates.render("callbacks")
+                            if call.startswith("enable_gain_calibration(calibrate"))
+            exec("dut." + callback, {"dut": dut, "calibrate": True})
+            dut.enable_gain_calibration.assert_called_with(True, 1)
+            self.assertEqual(dut.load_gain_calibration.call_count, 2)
+
     def test_automatic_gain(self):
         for automatic in (True, False):
             graph = self.platform.make_flow_graph()
