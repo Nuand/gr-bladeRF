@@ -774,6 +774,115 @@ int main(int argc, char **argv) {
           failures += !rejected || opens != opened;
         }
       }
+    } else if (test == "samples") {
+      sample_pattern = true;
+      for (const char *format : {"16bit", "16bit_packed", "8bit"}) {
+        for (int channels : {1, 2}) {
+          for (bool tx : {false, true}) {
+            const std::string args =
+                std::string("bladerf=0,feature=default,numchan=") +
+                std::to_string(channels) + ",sample_format=" + format;
+            std::shared_ptr<gr::sync_block> block;
+            if (tx) {
+              block = make_bladerf_sink_c(args);
+            } else {
+              block = make_bladerf_source_c(args);
+            }
+            std::array<gr_complex, 16> first, second, input_first, input_second;
+            first.fill(gr_complex(7, 7));
+            second.fill(gr_complex(7, 7));
+            input_first.fill(gr_complex(0.25f, 0.125f));
+            input_second.fill(gr_complex(-0.5f, 0.375f));
+            gr_vector_const_void_star inputs{input_first.data(), input_second.data()};
+            gr_vector_void_star outputs{first.data(), second.data()};
+            failures += !block->start();
+            const unsigned int sent = transmitted_samples;
+            const auto frames = tx ? 8 : 8 / channels;
+            failures += block->work(8, inputs, outputs) != frames;
+            if (tx) {
+              failures += transmitted_samples != sent + 8 * channels || sample_errors != 0;
+            } else {
+              gr_complex expected_first(0.25f, 0.125f);
+              gr_complex expected_second(-0.5f, 0.375f);
+              if (std::string(format) == "8bit") {
+                expected_first = gr_complex(32.0f / 127, 16.0f / 127);
+                expected_second = gr_complex(-64.0f / 127, 48.0f / 127);
+              }
+              failures += !std::all_of(first.begin(), first.begin() + 8 / channels,
+                  [expected_first](gr_complex value) {
+                    return std::abs(value - expected_first) < 1e-6f;
+                  });
+              if (channels == 2) {
+                failures += !std::all_of(second.begin(), second.begin() + 4,
+                    [expected_second](gr_complex value) {
+                      return std::abs(value - expected_second) < 1e-6f;
+                    });
+              }
+              failures += first[8 / channels] != gr_complex(7, 7);
+              failures += second[8 / channels] != gr_complex(7, 7);
+            }
+            failures += !block->stop() || allocations != 0 || enabled != 0;
+          }
+        }
+      }
+    } else if (test == "tx-spectrum") {
+      capture_samples = true;
+      std::vector<gr_complex> samples(4000);
+      for (size_t i = 0; i < samples.size(); ++i) {
+        samples[i] = std::polar(1.0f, static_cast<float>(2 * M_PI * i / 10));
+      }
+      auto sink = make_bladerf_sink_c("bladerf=0,numchan=1,feature=default");
+      gr_vector_const_void_star inputs{samples.data()};
+      gr_vector_void_star outputs;
+      failures += !sink->start();
+      failures += sink->work(samples.size(), inputs, outputs) != static_cast<int>(samples.size());
+      for (int bin = 0; bin < 10; ++bin) {
+        std::complex<double> power(0, 0);
+        for (size_t i = 0; i < captured_samples.size() / 2; ++i) {
+          int real = captured_samples[2 * i] & 0xfff;
+          int imag = captured_samples[2 * i + 1] & 0xfff;
+          if (real >= 2048) {
+            real -= 4096;
+          }
+          if (imag >= 2048) {
+            imag -= 4096;
+          }
+          power += std::complex<double>(real, imag) *
+                   std::polar(1.0, -2 * M_PI * bin * i / 10);
+        }
+        const double level = std::abs(power) / (2048 * samples.size());
+        if (bin == 1) {
+          failures += level < 0.99;
+        } else {
+          failures += level > 0.001;
+        }
+      }
+      failures += !sink->stop();
+    } else if (test == "tx-clipping") {
+      capture_samples = true;
+      const std::array<gr_complex, 8> samples{{
+          {1, -1}, {2, -2}, {16, -16}, {0.5f, -0.5f},
+          {-1, 1}, {-2, 2}, {-16, 16}, {0, 0}}};
+      const std::array<int16_t, 16> expected{{
+          2047, -2048, 2047, -2048, 2047, -2048, 1024, -1024,
+          -2048, 2047, -2048, 2047, -2048, 2047, 0, 0}};
+      for (const char *format : {"16bit", "16bit_packed"}) {
+        for (int channels : {1, 2}) {
+          auto sink = make_bladerf_sink_c(
+              std::string("bladerf=0,feature=default,sample_format=") + format +
+              ",numchan=" + std::to_string(channels));
+          gr_vector_const_void_star inputs{samples.data(), samples.data()};
+          gr_vector_void_star outputs;
+          failures += !sink->start();
+          failures += sink->work(8, inputs, outputs) != 8;
+          failures += captured_samples.size() != 16u * channels;
+          for (size_t sample = 0; sample < captured_samples.size() / 2; ++sample) {
+            failures += captured_samples[2 * sample] != expected[2 * (sample / channels)];
+            failures += captured_samples[2 * sample + 1] != expected[2 * (sample / channels) + 1];
+          }
+          failures += !sink->stop() || allocations != 0 || enabled != 0;
+        }
+      }
     } else if (test == "rx-partial") {
       for (const char *format : {"16bit", "8bit"}) {
         for (int channels : {1, 2}) {
