@@ -6,6 +6,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 
+import bladeRF_python
 from gnuradio import gr, gr_unittest
 # from gnuradio import blocks
 from bladeRF_python import source, range_t, meta_range_t, freq_range_t, gain_range_t
@@ -17,6 +18,10 @@ class qa_source(gr_unittest.TestCase):
 
     def tearDown(self):
         self.tb = None
+
+    def test_version(self):
+        self.assertRegex(bladeRF_python.__version__,
+                         r"^\d+\.\d+\.\d+\.\d+(?:-rc\d+)?$")
 
     def test_missing_channel_count(self):
         with self.assertRaisesRegex(RuntimeError, "Missing nchan"):
