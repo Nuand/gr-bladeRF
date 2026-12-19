@@ -135,7 +135,7 @@ protected:
    *  stream_timeout  valid time in milliseconds (default: 3000)
    *  transfers       (default: NUM_TRANSFERS)
    * FPGA CONTROL:
-   *  enable_metadata 1 to enable metadata
+   *  metadata        True to enable metadata (default: False)
    *  fpga            a path to a valid .rbf file
    *  fpga-reload     1 to force reloading the FPGA unconditionally
    * RF CONTROL:
@@ -290,6 +290,7 @@ protected:
   unsigned int _stream_timeout; /**< timeout for backend transfers */
 
   bladerf_format _format;       /**< sample format to use */
+  bool _packed_pairs = false;
   bladerf_feature _feature;
 
   bladerf_channel_map _chanmap; /**< map of antennas to channels */
@@ -315,8 +316,6 @@ private:
   bladerf_sptr open(const std::string &device_name);
   /* Called by shared_ptr when a bladerf_sptr hits a refcount of 0 */
   static void close(void *dev);
-  /* If a device described by devinfo is open, this returns a sptr to it */
-  static bladerf_sptr get_cached_device(struct bladerf_devinfo devinfo);
   /* Prints a summary of device information */
   void print_device_info();
 
@@ -326,7 +325,15 @@ private:
    * Private members
    ****************************************************************************/
   static std::mutex _devs_mutex;  /**< mutex for access to _devs */
-  static std::list<std::weak_ptr<struct bladerf>> _devs;  /**< dev cache */
+  struct cached_device {
+    bladerf_devinfo info;
+    bladerf_feature feature;
+    bool feature_configured = false;
+    std::weak_ptr<struct bladerf> handle;
+  };
+  cached_device *_cached = nullptr;
+  void check_fpga_format();
+  static std::list<cached_device> _devs;
 };
 
 #endif

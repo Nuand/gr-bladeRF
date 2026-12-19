@@ -50,7 +50,7 @@ static size_t const STREAM_TIMEOUT_MS = 3000;
 using namespace boost::assign;
 
 std::mutex bladerf_common::_devs_mutex;
-std::list<std::weak_ptr<struct bladerf>> bladerf_common::_devs;
+std::list<bladerf_common::cached_device> bladerf_common::_devs;
 
 /* name for system-wide gain (which is not its own libbladeRF gain stage) */
 static const char *SYSTEM_GAIN_NAME = "system";
@@ -201,6 +201,72 @@ void bladerf_common::init(dict_t const &dict, bladerf_direction direction)
   _pfx = boost::str(boost::format("[bladeRF %s] ")
           % (direction == BLADERF_TX ? "sink" : "source"));
 
+  bladerf_version(&ver);
+  if (!_version_greater_or_equal(&ver, 2, 6, 1)) {
+    BLADERF_THROW(boost::str(boost::format("libbladeRF >= 2.6.1 is required; loaded %d.%d.%d")
+                             % ver.major % ver.minor % ver.patch));
+  }
+
+  if (dict.count("stream_timeout") || dict.count("stream_timeout_ms")) {
+    const auto key = dict.count("stream_timeout") ? "stream_timeout" : "stream_timeout_ms";
+    const auto timeout = _get(dict, key);
+    if (timeout.empty() || timeout.front() == '-' ||
+        !boost::conversion::try_lexical_convert(timeout, _stream_timeout) || !_stream_timeout) {
+      BLADERF_THROW("stream_timeout must be a positive integer in milliseconds");
+    }
+  }
+
+  _feature = BLADERF_FEATURE_DEFAULT;
+  if (dict.count("feature")) {
+    if (_get(dict, "feature") == "oversample") {
+      _feature = BLADERF_FEATURE_OVERSAMPLE;
+    } else if (_get(dict, "feature") != "default") {
+      BLADERF_THROW("Unknown feature. Valid features: [default|oversample]");
+    }
+  }
+
+  if (dict.count("sample_format")) {
+    if (_get(dict, "sample_format") == "16bit") {
+      _format = BLADERF_FORMAT_SC16_Q11;
+    } else if (_get(dict, "sample_format") == "16bit_packed") {
+      _format = BLADERF_FORMAT_SC16_Q11_PACKED;
+    } else if (_get(dict, "sample_format") == "8bit") {
+      _format = BLADERF_FORMAT_SC8_Q7;
+    } else {
+      BLADERF_THROW("Unknown sample format. Valid formats: [16bit|16bit_packed|8bit]");
+    }
+  } else if (_feature == BLADERF_FEATURE_OVERSAMPLE) {
+    _format = BLADERF_FORMAT_SC8_Q7;
+  }
+
+  if (dict.count("metadata") && _get(dict, "metadata") == "True") {
+    if (_format == BLADERF_FORMAT_SC16_Q11) {
+      _format = BLADERF_FORMAT_SC16_Q11_META;
+    } else if (_format == BLADERF_FORMAT_SC8_Q7) {
+      _format = BLADERF_FORMAT_SC8_Q7_META;
+    } else {
+      BLADERF_THROW("Metadata is not supported with packed samples");
+    }
+  }
+
+  _packed_pairs = _format == BLADERF_FORMAT_SC16_Q11_PACKED &&
+                  !_version_greater_or_equal(&ver, 2, 7, 0);
+  if (direction == BLADERF_TX && _format == BLADERF_FORMAT_SC8_Q7_META &&
+      !_version_greater_or_equal(&ver, 2, 7, 0)) {
+    BLADERF_THROW("8bit TX with metadata requires libbladeRF >= 2.7");
+  }
+
+  if (_feature == BLADERF_FEATURE_OVERSAMPLE &&
+      (_format == BLADERF_FORMAT_SC16_Q11 ||
+       _format == BLADERF_FORMAT_SC16_Q11_META)) {
+    if (direction == BLADERF_TX) {
+      BLADERF_THROW("16bit TX format unsupported with OVERSAMPLE feature enabled");
+    }
+    if (!_version_greater_or_equal(&ver, 2, 7, 0)) {
+      BLADERF_THROW("16bit RX with OVERSAMPLE requires libbladeRF >= 2.7");
+    }
+  }
+
   /* libbladeRF verbosity */
   if (dict.count("verbosity")) {
     set_verbosity(_get(dict, "verbosity"));
@@ -289,6 +355,11 @@ void bladerf_common::init(dict_t const &dict, bladerf_direction direction)
                   "fpga=/path/to/the/bitstream.rbf to load it.");
   }
 
+  check_fpga_format();
+  if (_feature == BLADERF_FEATURE_OVERSAMPLE && get_board_type() != BOARD_TYPE_BLADERF_2) {
+    BLADERF_THROW("Oversampling requires bladeRF micro");
+  }
+
   if(get_board_type() == BOARD_TYPE_BLADERF_1)
   {
       init_bladerf1(dict, direction);
@@ -358,49 +429,14 @@ void bladerf_common::init(dict_t const &dict, bladerf_direction direction)
     _num_transfers = boost::lexical_cast<size_t>(_get(dict, "transfers"));
   }
 
-  if (dict.count("stream_timeout")) {
-    _stream_timeout = boost::lexical_cast<unsigned int>(_get(dict, "stream_timeout"));
-  } else if (dict.count("stream_timeout_ms")) {
-    // reverse compatibility
-    _stream_timeout = boost::lexical_cast<unsigned int>(_get(dict, "stream_timeout_ms"));
-  }
-
-  /* Set Feature */
-  if (dict.count("feature") && _get(dict, "feature") == "default") {
-    _feature = BLADERF_FEATURE_DEFAULT;
-  } else if (dict.count("feature") && _get(dict, "feature") == "oversample") {
-    _feature = BLADERF_FEATURE_OVERSAMPLE;
-  } else {
-    BLADERF_THROW("Unknown feature. Setting to default.");
-    _feature = BLADERF_FEATURE_DEFAULT;
-  }
-
-  status = bladerf_enable_feature(_dev.get(), _feature, true);
-  if (status != 0) {
-    BLADERF_THROW_STATUS(status, "Unabled to set feature");
-  } else {
-    std::string feature_text = (_feature == BLADERF_FEATURE_OVERSAMPLE) ? "OVERSAMPLE" : "DEFAULT";
-    BLADERF_INFO(feature_text + " feature enabled");
-  }
-
-  if (dict.count("sample_format") && _get(dict, "sample_format") == "16bit") {
-    if (dict.count("metadata") && _get(dict, "metadata") == "True") {
-      _format = BLADERF_FORMAT_SC16_Q11_META;
-      BLADERF_INFO("16bit meta mode enabled");
-    } else {
-      _format = BLADERF_FORMAT_SC16_Q11;
-      BLADERF_INFO("16bit mode enabled");
-    }
-  } else if (dict.count("sample_format") && _get(dict, "sample_format") == "16bit_packed") {
-      _format = BLADERF_FORMAT_SC16_Q11_PACKED;
-      BLADERF_INFO("16bit packed mode enabled");
-  } else if (dict.count("sample_format") && _get(dict, "sample_format") == "8bit") {
-    if (dict.count("metadata") && _get(dict, "metadata") == "True") {
-      _format = BLADERF_FORMAT_SC8_Q7_META;
-      BLADERF_INFO("8bit meta mode enabled");
-    } else {
-      _format = BLADERF_FORMAT_SC8_Q7;
-      BLADERF_INFO("8bit mode enabled");
+  {
+    std::lock_guard<std::mutex> lock(_devs_mutex);
+    if (!_cached->feature_configured) {
+      status = bladerf_enable_feature(_dev.get(), _feature, true);
+      if (status != 0) {
+        BLADERF_THROW_STATUS(status, "Unable to set feature");
+      }
+      _cached->feature_configured = true;
     }
   }
 
@@ -1445,11 +1481,17 @@ bladerf_sptr bladerf_common::open(std::string const &device_name)
                          "devinfo for '%s'") % device_name));
   }
 
-  /* Do we already have this device open? */
-  bladerf_sptr cached_dev = get_cached_device(devinfo);
-
-  if (cached_dev) {
-    return cached_dev;
+  for (auto &cached : _devs) {
+    if (!bladerf_devinfo_matches(&devinfo, &cached.info) || cached.handle.expired()) {
+      continue;
+    }
+    if (cached.feature != _feature) {
+      BLADERF_THROW("Shared bladeRF blocks must use the same feature");
+    }
+    if (auto dev = cached.handle.lock()) {
+      _cached = &cached;
+      return dev;
+    }
   }
 
   /* Open the device. */
@@ -1459,49 +1501,44 @@ bladerf_sptr bladerf_common::open(std::string const &device_name)
                          "device for '%s'") % device_name));
   }
 
-  /* Add the device handle to our cache */
-  bladerf_sptr dev = bladerf_sptr(raw_dev, bladerf_common::close);
-
-  _devs.push_back(static_cast<std::weak_ptr<struct bladerf>>(dev));
-
+  status = bladerf_get_devinfo(raw_dev, &devinfo);
+  if (status < 0) {
+    bladerf_close(raw_dev);
+    BLADERF_THROW_STATUS(status, "Failed to get devinfo for cached device");
+  }
+  bladerf_sptr dev(raw_dev, bladerf_common::close);
+  _devs.emplace_back();
+  _cached = &_devs.back();
+  _cached->info = devinfo;
+  _cached->feature = _feature;
+  _cached->handle = dev;
   return dev;
+}
+
+void bladerf_common::check_fpga_format()
+{
+  const bool packed = _format == BLADERF_FORMAT_SC16_Q11_PACKED;
+  if (packed || _format == BLADERF_FORMAT_SC8_Q7 || _format == BLADERF_FORMAT_SC8_Q7_META) {
+    struct bladerf_version ver;
+    const int status = bladerf_fpga_version(_dev.get(), &ver);
+    if (status != 0) {
+      BLADERF_THROW_STATUS(status, "Could not query FPGA feature support");
+    }
+    const bool micro = get_board_type() == BOARD_TYPE_BLADERF_2;
+    if (packed && (!micro || !_version_greater_or_equal(&ver, 0, 16, 0))) {
+      BLADERF_THROW("Packed samples require bladeRF micro with FPGA >= 0.16.0");
+    }
+    if (!micro || !_version_greater_or_equal(&ver, 0, 15, 0)) {
+      BLADERF_THROW("SC8 requires bladeRF micro with FPGA >= 0.15.0");
+    }
+  }
 }
 
 void bladerf_common::close(void *dev)
 {
   std::lock_guard<std::mutex> lock(_devs_mutex);
-  std::list<std::weak_ptr<struct bladerf>>::iterator it(_devs.begin());
-
-  /* Prune expired entries from device cache */
-  while (it != _devs.end()) {
-    if ((*it).expired()) {
-      it = _devs.erase(it);
-    } else {
-      ++it;
-    }
-  }
-
+  _devs.remove_if([](const cached_device &cached) { return cached.handle.expired(); });
   bladerf_close(static_cast<struct bladerf *>(dev));
-}
-
-bladerf_sptr bladerf_common::get_cached_device(struct bladerf_devinfo devinfo)
-{
-  /* Lock to _devs must be aquired by caller */
-  int status;
-  struct bladerf_devinfo other_devinfo;
-
-  for (std::weak_ptr<struct bladerf> dev : _devs) {
-    status = bladerf_get_devinfo(bladerf_sptr(dev).get(), &other_devinfo);
-    if (status < 0) {
-      BLADERF_THROW_STATUS(status, "Failed to get devinfo for cached device");
-    }
-
-    if (bladerf_devinfo_matches(&devinfo, &other_devinfo)) {
-      return bladerf_sptr(dev);
-    }
-  }
-
-  return bladerf_sptr();
 }
 
 void bladerf_common::print_device_info()
