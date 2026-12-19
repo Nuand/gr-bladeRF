@@ -132,6 +132,8 @@ public:
     return _running;
   }
   void set_clock_output(bool enable);
+  void load_gain_calibration(bladerf_direction dir, size_t chan, const std::string &file);
+  void enable_gain_calibration(bladerf_direction dir, size_t chan, bool enable);
 
 protected:
   bool _dual_rx = false;
@@ -375,6 +377,7 @@ private:
     std::weak_ptr<struct bladerf> handle;
     bladerf_trigger_map pending_disarms;
     unsigned int pending_disable = 0;
+    unsigned int tx_calibrations = 0;
     tx_playback tx;
     std::mutex transfers[2];
   };

@@ -14,7 +14,7 @@
 /* BINDTOOL_GEN_AUTOMATIC(0)                                                       */
 /* BINDTOOL_USE_PYGCCXML(0)                                                        */
 /* BINDTOOL_HEADER_FILE(source.h)                                        */
-/* BINDTOOL_HEADER_FILE_HASH(f4b5028a4b6d8b648c341257824b93e5)                     */
+/* BINDTOOL_HEADER_FILE_HASH(565b85b1562333fb38aaa0ab6e9be258)                     */
 /***********************************************************************************/
 
 #include <pybind11/complex.h>
@@ -49,6 +49,10 @@ void bind_source(py::module& m)
         .def("set_clock_select", &source::set_clock_select, py::arg("selection"))
         .def_property_readonly("stream_running", &source::stream_running)
         .def("set_clock_output", &source::set_clock_output, py::arg("enable"))
+        .def("load_gain_calibration", &source::load_gain_calibration,
+             py::arg("file") = "", py::arg("chan") = 0)
+        .def("enable_gain_calibration", &source::enable_gain_calibration,
+             py::arg("enable"), py::arg("chan") = 0)
         .def("get_num_channels",&source::get_num_channels,       
             D(source,get_num_channels)
         )

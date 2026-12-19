@@ -298,6 +298,10 @@ namespace gr {
       virtual void set_clock_select(const std::string &selection) = 0;
       //! Enable or disable 38.4 MHz CLKOUT with streams stopped.
       virtual void set_clock_output(bool enable) = 0;
+
+      /// Load and enable a table before setting gain. Empty selects by serial.
+      virtual void load_gain_calibration(const std::string &file = "", size_t chan = 0) = 0;
+      virtual void enable_gain_calibration(bool enable, size_t chan = 0) = 0;
       /// True while the scheduler has successfully started the radio stream.
       virtual bool stream_running() = 0;
    };

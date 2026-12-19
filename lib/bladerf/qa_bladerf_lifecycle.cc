@@ -819,6 +819,115 @@ int main(int argc, char **argv) {
         ++failures;
       } catch (const std::runtime_error &) {}
       clock_stuck = false;
+    } else if (test == "gain-calibration") {
+      const std::string args = "bladerf=0,numchan=1,feature=default";
+      {
+        auto source = make_bladerf_source_c(args);
+        double actual = 0;
+        std::thread adjust([&] { actual = source->set_gain(40, "full"); });
+        failures += !source->start() || !source->stop();
+        adjust.join();
+        failures += actual != 40;
+      }
+      auto rx = gr::bladeRF::source::make(args);
+      auto tx = gr::bladeRF::sink::make(args);
+      failures += !calibration_files.empty();
+      try {
+        tx->enable_gain_calibration(true);
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      const auto r = BLADERF_CHANNEL_RX(1);
+      const auto t = BLADERF_CHANNEL_TX(1);
+      rx->set_antenna("RX2");
+      tx->set_antenna("TX2");
+      try {
+        rx->load_gain_calibration();
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      try {
+        tx->load_gain_calibration("tx.tbl");
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      failures += !calibration_files.empty();
+      runtime_version = {2, 7, 0, "fixture"};
+      rx->set_gain(17);
+      rx->load_gain_calibration();
+      tx->load_gain_calibration("tx, test.tbl");
+      failures += calibration_files.size() != 2 || calibration_files[r] != "auto" ||
+                  calibration_files[t] != "tx, test.tbl";
+      rx->set_gain(17);
+      tx->set_gain(-15);
+      rx->set_center_freq(915e6);
+      tx->set_center_freq(916e6);
+      failures += current_gain[r] != 17 || current_gain[t] != -15 ||
+                  frequencies[r] != 915e6 || frequencies[t] != 916e6;
+      correction_db[r] = correction_db[t] = 2;
+      failures += rx->set_gain(20) != 18;
+      failures += tx->set_gain(-12) != -14;
+      failures += rx->set_gain(18) != 16;
+      failures += tx->set_gain(-14) != -16;
+      gain_modes[r] = BLADERF_GAIN_FASTATTACK_AGC;
+      rx->enable_gain_calibration(false);
+      failures += calibrated[r] || !calibrated[t] || gain_modes[r] != BLADERF_GAIN_FASTATTACK_AGC;
+      tx->enable_gain_calibration(false);
+      failures += rx->get_gain() != 18;
+      failures += tx->get_gain() != -14;
+      correction_db.fill(0);
+      rx->enable_gain_calibration(true);
+      failures += !calibrated[r] || calibrated[t] || gain_modes[r] != BLADERF_GAIN_FASTATTACK_AGC;
+      try {
+        tx->load_gain_calibration("missing.tbl");
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      try {
+        rx->enable_gain_calibration(true, 1);
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      auto dual = make_bladerf_sink_c("bladerf=1,numchan=2,feature=default");
+      auto standby = make_bladerf_sink_c("bladerf=1,numchan=2,feature=default");
+      runtime_version = {2, 6, 1, "fixture"};
+      try {
+        dual->load_gain_calibration(BLADERF_TX, 0, "first.tbl");
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      failures += calibration_files.count(BLADERF_CHANNEL_TX(0));
+      runtime_version = {2, 7, 0, "fixture"};
+      dual->load_gain_calibration(BLADERF_TX, 0, "first.tbl");
+      dual->load_gain_calibration(BLADERF_TX, 1, "second.tbl");
+      correction_db[BLADERF_CHANNEL_TX(0)] = 1;
+      correction_db[t] = 3;
+      dual->set_center_freq(915e6, 0);
+      failures += dual->get_gain(0) != -1 || dual->get_gain(1) != -3;
+      correction_db.fill(0);
+      failures += !dual->start();
+      dual->set_gain(-20, 1);
+      try {
+        standby->load_gain_calibration(BLADERF_TX, 1, "standby.tbl");
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      failures += current_gain[t] != -20 || calibration_files[t] != "second.tbl";
+      try {
+        dual->load_gain_calibration(BLADERF_TX, 1, "replacement.tbl");
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      dual->enable_gain_calibration(BLADERF_TX, 1, false);
+      failures += !calibrated[BLADERF_CHANNEL_TX(0)] || calibrated[t] ||
+                  calibration_files[t] != "second.tbl";
+      reject_disable = t;
+      failures += dual->stop() || !(enabled & (1u << t));
+      try {
+        standby->load_gain_calibration(BLADERF_TX, 1, "standby.tbl");
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      try {
+        dual->enable_gain_calibration(BLADERF_TX, 1, true);
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      failures += current_gain[t] != -20 || calibrated[t] || calibration_files[t] != "second.tbl";
+      reject_disable = BLADERF_CHANNEL_INVALID;
+      failures += !dual->stop();
+      standby->load_gain_calibration(BLADERF_TX, 1, "standby.tbl");
+      failures += calibration_files[t] != "standby.tbl";
     } else if (test == "clock-switch") {
       {
         auto tb = gr::make_top_block("clock restart");
@@ -1824,6 +1933,35 @@ int main(int argc, char **argv) {
       }
       tuning = BLADERF_TUNING_MODE_HOST;
       failures += sink->set_gain(dsa.start(), "dsa") != -90;
+      sink->load_gain_calibration(BLADERF_TX, 0, "tx.tbl");
+      correction_db[BLADERF_CHANNEL_TX(0)] = 2;
+      const auto writes = gain_writes;
+      try {
+        sink->set_gain(-70, "dsa");
+        ++failures;
+      } catch (const std::runtime_error &) {}
+      failures += gain_writes != writes;
+      failures += !sink->start() || sink->set_gain(-70, "dsa") != -70 || !sink->stop();
+      sink->enable_gain_calibration(BLADERF_TX, 0, false);
+      failures += sink->set_gain(-70, "dsa") != -70;
+      failures += !sink->start() || applied_gain != -4 || !sink->stop();
+      sink->enable_gain_calibration(BLADERF_TX, 0, true);
+      correction_db[BLADERF_CHANNEL_TX(0)] = 1;
+      for (const auto mode : {BLADERF_TUNING_MODE_HOST, BLADERF_TUNING_MODE_FPGA}) {
+        tuning = mode;
+        for (const auto minor : {6, 7}) {
+          runtime_version.minor = minor;
+          failures += sink->set_gain(-23) != -24;
+          if (minor == 6 && mode == BLADERF_TUNING_MODE_HOST) {
+            failures += sink->start() || enabled;
+            failures += !sink->stop() || sink->set_gain(-22) != -23;
+          }
+          failures += !sink->start() || tx_muted || applied_gain != sink->get_gain();
+          failures += !sink->stop();
+        }
+      }
+      tuning = BLADERF_TUNING_MODE_HOST;
+      correction_db.fill(0);
       sink.reset();
       runtime_version = {2, 6, 1, "fixture"};
       auto block = gr::bladeRF::sink::make(args);

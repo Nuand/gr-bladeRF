@@ -114,6 +114,16 @@ namespace gr {
       bool stream_running() override { return device_->stream_running(); }
       void set_clock_output(bool enable) override
       { device_->set_clock_output(enable); }
+      void load_gain_calibration(const std::string &file, size_t chan) override
+      {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        device_->load_gain_calibration(BLADERF_RX, chan, file);
+      }
+      void enable_gain_calibration(bool enable, size_t chan) override
+      {
+        std::lock_guard<std::mutex> lock(control_mutex_);
+        device_->enable_gain_calibration(BLADERF_RX, chan, enable);
+      }
    };
 
  } // namespace bladeRF

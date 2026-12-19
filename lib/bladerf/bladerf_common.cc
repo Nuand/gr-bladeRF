@@ -1347,6 +1347,68 @@ gr::bladeRF::gain_range_t bladerf_common::get_gain_range(std::string const &name
 #endif
 }
 
+void bladerf_common::load_gain_calibration(bladerf_direction dir, size_t chan,
+                                           const std::string &file)
+{
+  std::lock_guard<std::recursive_mutex> guard(d_mutex);
+  const auto ch = chan2channel(dir, chan);
+  if (ch == BLADERF_CHANNEL_INVALID) BLADERF_THROW("Invalid gain calibration channel");
+  const auto second = dir == BLADERF_TX ? BLADERF_CHANNEL_TX(1) : BLADERF_CHANNEL_RX(1);
+  if (get_channel_enable(second)) {
+    struct bladerf_version sdk{};
+    bladerf_version(&sdk);
+    if (!_version_greater_or_equal(&sdk, 2, 7, 0))
+      BLADERF_THROW("RX2, TX2 and dual-channel gain calibration require libbladeRF >= 2.7");
+  }
+  std::lock_guard<std::mutex> lock(_devs_mutex);
+  if (_cached->pending_disable)
+    BLADERF_THROW("Finish channel shutdown before loading gain calibration");
+  for (const auto &stream : _streams) {
+    if (stream.first->_dev == _dev && stream.second == dir)
+      BLADERF_THROW("Stop streaming before loading a gain calibration table");
+  }
+
+  std::string path = file;
+  if (path.compare(0, 2, "~/") == 0) {
+    const char *home = std::getenv("HOME");
+    if (!home || !*home) BLADERF_THROW("Provide an absolute gain calibration path");
+    path.replace(0, 1, home);
+  }
+  const char *name = path.empty() ? nullptr : path.c_str();
+  int status = bladerf_load_gain_calibration(_dev.get(), ch, name);
+  if (status) {
+    if (!name) path = "automatic serial lookup";
+    BLADERF_THROW_STATUS(status, ("Cannot load gain calibration from " + path));
+  }
+  if (dir == BLADERF_TX) _cached->tx_calibrations |= 1u << ch;
+}
+
+void bladerf_common::enable_gain_calibration(bladerf_direction dir, size_t chan, bool enable)
+{
+  std::lock_guard<std::recursive_mutex> guard(d_mutex);
+  const auto ch = chan2channel(dir, chan);
+  if (ch == BLADERF_CHANNEL_INVALID) BLADERF_THROW("Invalid gain calibration channel");
+
+  std::lock_guard<std::mutex> lock(_devs_mutex);
+  if (_cached->pending_disable & (1u << ch))
+    BLADERF_THROW("Finish channel shutdown before toggling gain calibration");
+  const bladerf_gain_cal_tbl *table;
+  int status = bladerf_get_gain_calibration(_dev.get(), ch, &table);
+  if (status) BLADERF_THROW_STATUS(status, "Load a gain calibration table before toggling");
+
+  bladerf_gain_mode mode = BLADERF_GAIN_MGC;
+  if (dir == BLADERF_RX) {
+    status = bladerf_get_gain_mode(_dev.get(), ch, &mode);
+    if (status) BLADERF_THROW_STATUS(status, "Cannot read gain mode");
+  }
+  status = bladerf_enable_gain_calibration(_dev.get(), ch, enable);
+  if (mode != BLADERF_GAIN_MGC) {
+    int restore = bladerf_set_gain_mode(_dev.get(), ch, mode);
+    if (restore) BLADERF_THROW_STATUS(restore, "Cannot restore gain mode");
+  }
+  if (status) BLADERF_THROW_STATUS(status, "Cannot toggle gain calibration");
+}
+
 bool bladerf_common::set_gain_mode(bool automatic, bladerf_channel ch,
                                    bladerf_gain_mode agc_mode)
 {
@@ -1429,6 +1491,13 @@ double bladerf_common::set_gain(double gain,
     status = bladerf_set_gain(_dev.get(), ch, db);
   } else if (name == "dsa" && ch != BLADERF_CHANNEL_INVALID && BLADERF_CHANNEL_IS_TX(ch) &&
              !_running && get_board_type() == BOARD_TYPE_BLADERF_2) {
+    std::lock_guard<std::mutex> lock(_devs_mutex);
+    if (_cached->tx_calibrations & (1u << ch)) {
+      const bladerf_gain_cal_tbl *table;
+      status = bladerf_get_gain_calibration(_dev.get(), ch, &table);
+      if (status) BLADERF_THROW_STATUS(status, "Cannot verify TX gain calibration");
+      if (table->enabled) BLADERF_THROW("Disable gain calibration before setting DSA while stopped");
+    }
     // Only the system gain setter updates the attenuation saved for unmute.
     const auto offset = std::round(get_gain_range(ch).stop());
     return set_gain(db + offset, ch) - offset;
@@ -1805,6 +1874,16 @@ bool bladerf_common::reserve_format(bladerf_direction direction)
     } catch (const std::runtime_error &error) {
       BLADERF_WARNING(error.what());
       return false;
+    }
+  }
+  if (!_initializing && direction == BLADERF_TX && _cached->tx_calibrations && legacy_host_tuning()) {
+    for (const auto &channel : _enables) {
+      if (!channel.second || !(_cached->tx_calibrations & (1u << channel.first))) continue;
+      int gain;
+      if (bladerf_get_gain(_dev.get(), channel.first, &gain) || gain < -23) {
+        BLADERF_WARNING("Verify calibrated TX gain is at least -23 dB before starting with libbladeRF < 2.7");
+        return false;
+      }
     }
   }
   if (_trigger_master) {

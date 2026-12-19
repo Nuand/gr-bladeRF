@@ -14,7 +14,7 @@
 /* BINDTOOL_GEN_AUTOMATIC(0)                                                       */
 /* BINDTOOL_USE_PYGCCXML(0)                                                        */
 /* BINDTOOL_HEADER_FILE(sink.h)                                        */
-/* BINDTOOL_HEADER_FILE_HASH(c911f5b0a602f38ca57289cf738e4947)                     */
+/* BINDTOOL_HEADER_FILE_HASH(4e5901a03f26fcf6f6eb153af021fdaf)                     */
 /***********************************************************************************/
 
 #include <pybind11/complex.h>
@@ -49,6 +49,10 @@ void bind_sink(py::module& m)
         .def("set_clock_select", &sink::set_clock_select, py::arg("selection"))
         .def_property_readonly("stream_running", &sink::stream_running)
         .def("set_clock_output", &sink::set_clock_output, py::arg("enable"))
+        .def("load_gain_calibration", &sink::load_gain_calibration,
+             py::arg("file") = "", py::arg("chan") = 0)
+        .def("enable_gain_calibration", &sink::enable_gain_calibration,
+             py::arg("enable"), py::arg("chan") = 0)
         .def("get_num_channels",&sink::get_num_channels,       
             D(sink,get_num_channels)
         )

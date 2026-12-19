@@ -298,6 +298,11 @@ templates:
     self.${'$'}{id}.set_bandwidth(${'$'}{bw},0)
     % for n in range(max_nchan):
     ${'%'} if context.get('nchan')() > ${n}:
+    ${'%'} if str(gain_calibration_en${n}) not in ('False', '0'):
+    self.${'$'}{id}.load_gain_calibration(${'$'}{gain_calibration_file${n}}, ${n})
+    if not ${'$'}{gain_calibration_en${n}}:
+        self.${'$'}{id}.enable_gain_calibration(False, ${n})
+    ${'%'} endif
     % if sourk == 'source':
     self.${'$'}{id}.set_dc_offset_mode(${'$'}{${'dc_offset_mode' + str(n)}}, ${n})
     self.${'$'}{id}.set_iq_balance_mode(${'$'}{${'iq_balance_mode' + str(n)}}, ${n})
@@ -324,6 +329,7 @@ templates:
     - set_gain(${'$'}{${'gain' + str(n)}}, ${n})
     % endif
     - set_if_gain(${'$'}{${'if_gain' + str(n)}}, ${n})
+    - enable_gain_calibration(${'$'}{gain_calibration_en${n}}, ${n}) if ${'$'}{nchan} > ${n} else None
     % endfor
 
 documentation: |-
@@ -352,6 +358,12 @@ documentation: |-
   ${rf} Channel:
   With one ${direction}, select ${rf}1 or ${rf}2 for stream 0. ${rf}2 requires a two-${connector}
   device. With two ${direction}s, stream 0 uses ${rf}1 and stream 1 uses ${rf}2.
+
+  Gain Calibration:
+  On bladeRF 2.0, select a .tbl or .csv file or leave it blank to look up the
+  device serial and direction. False skips loading. A variable loads the table
+  at startup even when initially false, so it can be toggled while streaming.
+  Stop and regenerate to change the file.
 
   Verbosity:
   Sets the filter level for displayed log messages.
@@ -498,6 +510,20 @@ PARAMS_TMPL = """
   options: ['False', 'True']
   hide: ${'$'}{'none' if (nchan > ${n}) else 'all'}
 % endif
+
+- id: gain_calibration_en${n}
+  category: 'Channel ${n}'
+  label: 'Gain Calibration'
+  dtype: bool
+  default: 'False'
+  hide: ${'$'}{'none' if nchan > ${n} else 'all'}
+
+- id: gain_calibration_file${n}
+  category: 'Channel ${n}'
+  label: 'Gain Calibration File'
+  dtype: file_open
+  default: ''
+  hide: ${'$'}{'part' if nchan > ${n} else 'all'}
 
 - id: gain${n}
   category: 'Channel ${n}'
