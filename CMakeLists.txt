@@ -12,7 +12,7 @@
 cmake_minimum_required(VERSION 3.8)
 project(gr-bladeRF CXX C)
 include(GNUInstallDirs)
-enable_testing()
+include(CTest)
 
 # Install to PyBOMBS target prefix if defined
 if(DEFINED ENV{PYBOMBS_PREFIX})
@@ -173,6 +173,15 @@ endif(APPLE)
 # Hardware
 ########################################################################
 find_package(LibbladeRF)
+if(BUILD_TESTING AND LIBBLADERF_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    if(NOT PYTHON_EXECUTABLE)
+        find_program(PYTHON_EXECUTABLE NAMES python3)
+    endif()
+    add_test(NAME qa_dependencies COMMAND ${PYTHON_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/qa_dependencies.py
+        ${CMAKE_CURRENT_SOURCE_DIR} ${LIBBLADERF_INCLUDE_DIRS} ${LIBBLADERF_LIBRARIES})
+    set_tests_properties(qa_dependencies PROPERTIES TIMEOUT 60)
+endif()
 ########################################################################
 # Find gnuradio build dependencies
 ########################################################################
