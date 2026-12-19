@@ -54,6 +54,26 @@ class qa_bladerf_blocks(unittest.TestCase):
                     args = dict(item.split("=", 1) for item in constructor.call_args.kwargs["args"].split(","))
                     self.assertEqual(args["out_clk"], choice)
 
+    def test_cross_loopback_defaults(self):
+        path = Path(__file__).resolve().parents[1] / "apps/bladerf_cross_loopback.grc"
+        graph = self.platform.parse_flow_graph(str(path))
+        params = {b["name"]: b["parameters"] for b in graph["blocks"]}
+        tx = params["bladeRF_sink_0"]
+        rx = params["bladeRF_source_0"]
+        self.assertNotEqual(tx["device_id"], rx["device_id"])
+        for radio in (tx, rx):
+            self.assertEqual(radio["nchan"], "2")
+            self.assertEqual(radio["in_clk"], "ONBOARD")
+            self.assertFalse(radio.get("fpga_image"))
+            self.assertEqual(radio["fpga_reload"], "False")
+        for i in (0, 1):
+            self.assertEqual(tx[f"gain{i}"], f"tx{i+1}_gain")
+            self.assertEqual(rx[f"gain{i}"], f"rx{i+1}_gain")
+            gain = params[tx[f"gain{i}"]]
+            self.assertEqual(float(gain["start"]), -23)
+            self.assertEqual(float(gain["value"]), -23)
+            self.assertEqual(float(gain["stop"]), 0)
+
     def test_sample_format_labels(self):
         for kind in ("source", "sink"):
             graph = self.platform.make_flow_graph()

@@ -33,4 +33,10 @@ if(BUILD_TESTING AND ENABLE_PYTHON)
     add_test(NAME qa_grc COMMAND ${PYTHON_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/qa_bladerf_blocks.py ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(qa_grc PROPERTIES TIMEOUT 30)
+    foreach(example fm_receiver bladerf_cross_loopback)
+        add_test(NAME qa_${example} COMMAND ${PYTHON_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/qa_example.py
+            ${CMAKE_CURRENT_BINARY_DIR} $<TARGET_FILE:bladeRF_python> ${example})
+        set_tests_properties(qa_${example} PROPERTIES TIMEOUT 30)
+    endforeach()
 endif()
